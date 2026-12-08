@@ -1,0 +1,37 @@
+{
+ "target": {
+  "workspace_id": "1234567",
+  "doc_id": "abc123-4567",
+  "doc_url": "https://app.clickup.com/1234567/docs/abc123-4567"
+ },
+ "drafts_dir": "clickup-drafts",
+ "env_file": ".env",
+ "files": {
+  "root": "files",
+  "root_files": ["FILE-MANIFEST.csv"],
+  "file_url": "https://storage.cloud.google.com/my-docs-bucket/release-2026/{path}",
+  "dir_url": "https://console.cloud.google.com/storage/browser/my-docs-bucket/release-2026/{path}?project=my-project",
+  "local_prefix_to": "gs://my-docs-bucket/release-2026/"
+ },
+ "collapse_links": {
+  "source": "METHODS.md",
+  "prefix": "how:",
+  "note": "How each check was run: [{title}]({url}).",
+  "skip_if_contains": "how each check was run",
+  "after_line_regex": "^Times on this page[^\\n]*\\n"
+ },
+ "lint": {"forbidden_words": ["internal-codename"], "max_cell": 300},
+ "check": {
+  "anchor_pattern": "METHODS\\.md#[A-Za-z0-9_-]+",
+  "id_pattern": "(?<![\\w-])(?:R\\d{1,2}|A\\d{1,2})(?![\\w-])",
+  "people": ["Alex", "Sam"]
+ },
+ "pages": [
+  {"order": 1, "title": "1. Start here", "source": "START-HERE.md", "page_id": "abc123-1001"},
+  {"order": 2, "title": "2. Timeline", "source": "TIMELINE.md", "page_id": "abc123-1002",
+   "truncate_at": "## Full file list",
+   "truncate_note": "## Full file list\n\nToo long for a ClickUp page. Full version: [TIMELINE.md in the file store]({source_file_url}).\n"},
+  {"order": 3, "title": "3. How we tested", "source": "METHODS.md", "page_id": "abc123-1003", "short_labels": false},
+  {"order": 4, "title": "4. Files and reports", "static": "pages/files-and-reports.md", "page_id": "abc123-1004"}
+ ]
+}

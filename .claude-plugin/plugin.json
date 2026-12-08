@@ -1,0 +1,9 @@
+{
+  "name": "clickup-doc-sync",
+  "displayName": "ClickUp doc sync",
+  "description": "Keep a ClickUp Doc in sync with local Markdown files: render, lint for ClickUp's Markdown quirks, check a rewrite lost nothing, flag edits made in ClickUp, push through the API in chunks and read every page back.",
+  "version": "1.0.0",
+  "author": {"name": "Piyawasin Pikror-ngarn"},
+  "license": "MIT",
+  "keywords": ["clickup", "docs", "markdown", "sync", "documentation"]
+}

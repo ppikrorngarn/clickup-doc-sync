@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "clickup-doc-sync",
+  "description": "Keep a ClickUp Doc in sync with local Markdown files.",
+  "owner": {"name": "Piyawasin Pikror-ngarn"},
+  "plugins": [
+    {
+      "name": "clickup-doc-sync",
+      "displayName": "ClickUp doc sync",
+      "source": "./",
+      "description": "Render local Markdown into numbered ClickUp Doc pages, lint for ClickUp's Markdown quirks, check a rewrite lost nothing, flag edits made in ClickUp since your last push, push through the ClickUp API in chunks and read every page back.",
+      "version": "1.0.0",
+      "author": {"name": "Piyawasin Pikror-ngarn"}
+    }
+  ]
+}

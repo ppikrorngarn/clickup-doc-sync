@@ -1,0 +1,18 @@
+{
+ "target": {"workspace_id": "1234567", "doc_id": "abc123-4567", "doc_url": "https://app.clickup.com/1234567/docs/abc123-4567"},
+ "drafts_dir": "out/drafts",
+ "strip_front_matter": true,
+ "state_file": "out/push-state.json",
+ "files": {
+  "root": "files",
+  "file_url": "https://storage.example.com/bucket/prefix/{path}",
+  "dir_url": "https://console.example.com/bucket/prefix/{path}"
+ },
+ "collapse_links": {"source": "METHODS.md", "prefix": "how:", "note": "How each check was run: [{title}]({url}).", "after_line_regex": "^Times on this page[^\\n]*\\n"},
+ "lint": {"forbidden_words": ["codename"]},
+ "pages": [
+  {"order": 1, "title": "1. Start here", "source": "START-HERE.md", "page_id": "abc123-1001"},
+  {"order": 2, "title": "2. Methods", "source": "METHODS.md", "page_id": "abc123-1002", "short_labels": false},
+  {"order": 3, "title": "3. Store", "static": "pages/store.md", "page_id": "abc123-1003"}
+ ]
+}
