@@ -4,9 +4,9 @@ Keep a ClickUp Doc in sync with local Markdown files. The local files are the ma
 ClickUp pages are generated from them, so a big edit lands everywhere at once, the docs can live
 in git next to the code they describe, and every push is checked by reading it back.
 
-It is an [Agent Skill](https://docs.claude.com/en/docs/claude-code/skills) for Claude Code (the
-instructions are in [SKILL.md](skills/clickup-doc-sync/SKILL.md)), and the scripts also work on
-their own from a terminal. Python 3.9+ standard library only.
+It is an agent skill (the instructions are in [SKILL.md](skills/clickup-doc-sync/SKILL.md)) that
+works with Claude Code, Codex, OpenCode, Hermes and other agents that can run commands, and the
+scripts also work on their own from a terminal. Python 3.9+ standard library only.
 
 ## What it does
 
@@ -21,9 +21,32 @@ their own from a terminal. Python 3.9+ standard library only.
 Everything it learned the hard way about ClickUp's Markdown is in
 [references/clickup-markdown-quirks.md](skills/clickup-doc-sync/references/clickup-markdown-quirks.md).
 
-## Install
+## Use it with any agent
 
-As a Claude Code plugin:
+Nothing here needs Claude. The scripts are plain Python, and `SKILL.md` is ordinary Markdown in the
+Agent Skills format (a folder with a `SKILL.md` and its files), which several coding agents load.
+The skill needs three things from the agent: run shell commands, read and write files, and stop to
+ask you before a push. Optional: a ClickUp MCP server to create the Doc and stub pages (or make
+them by hand), and a browser automation tool to paste images into a page.
+
+| Agent | How |
+|---|---|
+| Claude Code | Install the plugin (below), or copy `skills/clickup-doc-sync/` into `.claude/skills/`. |
+| Codex CLI | Copy or symlink `skills/clickup-doc-sync/` into `~/.codex/skills/`. |
+| OpenCode | Copy or symlink it into `~/.config/opencode/skills/`, or add this repo's `skills/` folder to the `skills` list in `opencode.json`. |
+| Hermes Agent | Copy or symlink it into a folder under `~/.hermes/skills/`. |
+| Any other agent | Tell it: "Read `skills/clickup-doc-sync/SKILL.md` and follow it to sync my docs to ClickUp." |
+| No agent | Follow [Use it from a terminal](#use-it-from-a-terminal). |
+
+A symlink keeps the agent on the version you `git pull`:
+
+```bash
+ln -s "$PWD/skills/clickup-doc-sync" ~/.codex/skills/clickup-doc-sync
+```
+
+## Install in Claude Code
+
+As a plugin:
 
 ```
 /plugin marketplace add ppikrorngarn/clickup-doc-sync

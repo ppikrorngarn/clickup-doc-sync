@@ -16,9 +16,10 @@ by reading it back.
   on ClickUp.
 - **Tools needed:** Python 3.9+ (standard library only), a personal ClickUp API token in
   `CLICKUP_API_TOKEN` (exported, or a `CLICKUP_API_TOKEN=` line in the `.env` file the config names),
-  and git for the loss checks. The ClickUp connector (MCP) is needed once per Doc to create the
-  Doc and stub pages, and as the slow fallback. Claude in Chrome is needed only to paste images or
-  files into a page.
+  and git for the loss checks. A ClickUp MCP server ("the connector" below; any agent with one
+  works) creates the Doc and stub pages once per Doc (or make them by hand in ClickUp) and is the
+  slow fallback. A browser automation tool that can upload files (for example Claude in Chrome) is
+  needed only to paste images or files into a page.
 - **Scripts:** `scripts/` next to this file. Below, `<skill>` means this skill's folder. Run every
   script from the project folder (the one holding the masters and `clickup-sync.json`) with
   `python3 -I`; each takes `--config FILE` if the config lives elsewhere.
@@ -46,7 +47,8 @@ by reading it back.
    folder or space it belongs to). Or pick an existing Doc, or a parent page inside one. Your
    ClickUp role may not let you attach a Doc to a list; a parent page in a Doc you can edit works.
 2. Create one stub page per master (`clickup_create_document_page`, content "Content is being
-   added.") to get the page IDs. Numbered titles, in reading order.
+   added.") to get the page IDs. Numbered titles, in reading order. Without a ClickUp MCP, make the
+   Doc and pages by hand in ClickUp and copy the IDs from their URLs (`.../docs/<doc_id>/<page_id>`).
 3. Write `clickup-sync.json` in the project folder: `target` (workspace ID, Doc ID, Doc URL) and
    one `pages` entry per page (`order`, `title`, `source`, `page_id`). Add `files` only if you
    link files into a store. Masters with YAML front matter: `"strip_front_matter": true`. Masters
@@ -92,7 +94,7 @@ by reading it back.
 7. **Verify** the read-back for each page: headings identical and in order, last line present, no
    URL missing or extra, diff hunks 0 or only the expected quirks
    ([references/clickup-markdown-quirks.md](references/clickup-markdown-quirks.md)). After a large
-   push, have a read-only subagent compare every page with its draft as a second check.
+   push, have a second, read-only agent (or subagent) compare every page with its draft as a second check.
 8. **Close out:** note the push (id, pages, read-back result) in the project's log, refresh an
    file manifest if you keep one (`refresh_manifest.py --write`), sync changed files to the
    store (never `.git/` or the drafts folder), re-run the link check, and commit the masters and
@@ -106,7 +108,7 @@ accepts a pasted file and stores it as a ClickUp attachment. The `text/md` expor
 
 1. Push the page text first, with a placeholder line per image (`[DIAGRAM 1: name.png]`). Paste
    after the text push; a later `replace` wipes pasted images.
-2. Open the page in Claude in Chrome, add a hidden `<input type="file" id="proofFiles" multiple>`
+2. Open the page with your browser automation tool, add a hidden `<input type="file" id="proofFiles" multiple>`
    to the page and fill it with the extension's file-upload action (PNG under 10 MB; at most 3
    files per batch).
 3. Per placeholder: select the placeholder element's contents (`range.selectNodeContents`), focus
@@ -142,7 +144,7 @@ images again if the `![](...)` lines are gone.
 Only when push.py cannot run (no token, no Python). It is slow: the connector takes page text only
 as model output, so every byte is written out verbatim, and a full Doc can take hours.
 
-- **Main session only.** Pushes from background subagents were cut off mid-chunk and the truncated
+- **Main session only.** Pushes from background agents or subagents were cut off mid-chunk and the truncated
   calls still executed, leaving fragments at the page tails.
 - `clickup_update_document_page` with `content_format: text/md`: `replace` for the first chunk,
   `append` for the rest; every `append` starts with "\n".
