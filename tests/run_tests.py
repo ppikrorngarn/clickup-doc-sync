@@ -66,6 +66,18 @@ with tempfile.TemporaryDirectory() as tmp:
         check(f"lint flags: {want}", want in out, out)
     check("lint exits 1 on errors", code == 1, out)
 
+    import json
+    cfgp = os.path.join(proj, "clickup-sync.json")
+    c = json.load(open(cfgp))
+    open(os.path.join(proj, "out/drafts/03-3-store.md"), "a").write("\nThe codename is fine here.\n")
+    open(cfgp, "w").write(json.dumps(c))
+    code, out = run("lint.py", cwd=proj)
+    check("forbidden word on a page fails lint", code == 1 and "03-3-store.md" in out, out)
+    c["pages"][2]["lint_allow"] = ["CODENAME"]
+    open(cfgp, "w").write(json.dumps(c))
+    code, out = run("lint.py", cwd=proj)
+    check("lint_allow exempts that page", code == 0, out)
+
     # chunking: a table bigger than the limit is cut between rows, header repeated, and rebuilds exactly
     big = os.path.join(tmp, "big.md")
     rows = "\n".join(f"| R{i} | {'x' * 300} |" for i in range(200))

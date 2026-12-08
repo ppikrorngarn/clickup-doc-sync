@@ -5,7 +5,7 @@ ERROR (exit 1), ClickUp refuses the page or the content is wrong:
   - a table row with a different column count than its header (HTTP 400 "Table rows have mismatched
     column counts"); a `|` inside a code span in a table cell counts as a column, so it is reported too
   - a forbidden word from the config ("lint": {"forbidden_words": [...]}), e.g. names that must stay
-    out of team pages
+    out of team pages; a page's "lint_allow": [...] exempts that page from the listed words
   - ~~strikethrough~~ (pages carry a Change history instead; see references/page-style.md)
 WARN, looks wrong on ClickUp but is accepted:
   - a code fence with no language (ClickUp guesses one and colours prose as SQL); use ```plain
@@ -94,10 +94,14 @@ def main():
         cfg = common.load()
         forbidden = cfg.get("lint", {}).get("forbidden_words", [])
         max_cell = cfg.get("lint", {}).get("max_cell", 300)
+        allow = {os.path.normpath(p["draft"]): {w.lower() for w in p.get("lint_allow", [])} for p in cfg["pages"]}
         args = args or [p["draft"] for p in cfg["pages"]]
+    else:
+        allow = {}
     bad = 0
     for path in args:
-        errs, warns = lint(path, forbidden, max_cell)
+        ok = allow.get(os.path.normpath(path), set())
+        errs, warns = lint(path, [w for w in forbidden if w.lower() not in ok], max_cell)
         for n, msg in errs:
             print(f"ERROR {path}:{n}: {msg}")
         for n, msg in warns:

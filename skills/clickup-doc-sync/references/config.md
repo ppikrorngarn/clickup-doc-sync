@@ -41,6 +41,7 @@ scripts from (absolute paths also work). Only `target` and `pages` are required.
 | `static` | Instead of `source`: a file pushed as it is (no rewriting), e.g. a hand-written page. |
 | `draft` | Override the draft path (default `<drafts_dir>/<order>-<title slug>.md`). |
 | `short_labels` | `false` keeps full file paths as labels on this page. |
+| `lint_allow` | Words from `lint.forbidden_words` allowed on this page only. |
 | `truncate_at` | Push only the part before this line (e.g. `## File index`); the rest stays local. check_preservation.py checks the tail did not change. |
 | `truncate_note` | Text that replaces the cut part. `{source_file_url}` becomes the store link to the full master. |
 

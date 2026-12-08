@@ -5,7 +5,9 @@ checking why. Optional; configure under "manifest":
 
   "manifest": {"path": "FILE-MANIFEST.csv", "exclude_dirs": [".git", "clickup-drafts"],
                "exclude_prefixes": ["LOCAL_ONLY-"], "files_root": "files",
-               "run_by_folder": {"some-folder": "B10"}}
+               "run_by_folder": {"some-folder": "B10"}, "other_run": "scripts"}
+  run column: run_by_folder[<files subfolder>], else "docs" for root files, else other_run
+  (default: the top folder name). folder column: the files subfolder, the top folder, or (root).
 
 usage (from the project folder): python3 -I <skill>/scripts/refresh_manifest.py [--config FILE] [--write]
 """
@@ -60,9 +62,12 @@ def main():
     if "--write" in sys.argv:
         for p in new:
             top = p.split("/")
-            in_ev = top[0] == root and len(top) > 2
-            folder = top[1] if in_ev else ("(root)" if len(top) <= 2 else top[0])
-            run = runs.get(top[1] if in_ev else "", "docs" if len(top) == 1 else "other")
+            in_ev = top[0] == root
+            if len(top) == 1 or (in_ev and len(top) == 2):
+                folder = "(root)"
+            else:
+                folder = top[1] if in_ev else top[0]
+            run = runs.get(top[1] if in_ev else "", "docs" if len(top) == 1 else m.get("other_run", top[0]))
             rows.append({"path": p, "bytes": str(os.path.getsize(p)), "sha256": sha(p), "run": run, "folder": folder})
         w = csv.DictWriter(open(path, "w", newline=""), fieldnames=["path", "bytes", "sha256", "run", "folder"])
         w.writeheader()
