@@ -6,7 +6,7 @@ in git next to the code they describe, and every push is checked by reading it b
 
 It is an agent skill (the instructions are in [SKILL.md](skills/clickup-doc-sync/SKILL.md)) that
 works with Claude Code, Codex, OpenCode, Hermes and other agents that can run commands, and the
-scripts also work on their own from a terminal. Python 3.9+ standard library only.
+scripts also work on their own from a terminal. Python 3.10+ standard library only.
 
 ## What it does
 

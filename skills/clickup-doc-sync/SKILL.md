@@ -14,7 +14,7 @@ by reading it back.
 - **Privilege level: can-send.** It writes ClickUp Doc pages, and only after the owner's explicit
   "Go" for that push. Everything else (render, lint, checks, `plan`, `pull`, dry runs) is read-only
   on ClickUp.
-- **Tools needed:** Python 3.9+ (standard library only), a personal ClickUp API token in
+- **Tools needed:** Python 3.10+ (standard library only), a personal ClickUp API token in
   `CLICKUP_API_TOKEN` (exported, or a `CLICKUP_API_TOKEN=` line in the `.env` file the config names),
   and git for the loss checks. On a python.org macOS Python, run its "Install Certificates" step
   once, or set `SSL_CERT_FILE` to the system CA bundle, or HTTPS calls fail certificate checks. A ClickUp MCP server ("the connector" below; any agent with one
