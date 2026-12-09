@@ -173,6 +173,16 @@ with tempfile.TemporaryDirectory() as tmp:
     check("lost '42' reported although '1420' remains", "] 42" in out, out)
     code, out = py("check_preservation.py", "--ref", "HEAD", cwd=proj)
     check("check_preservation still works on a good ref", "PASS" in out or "FAIL" in out, out)
+    cfgp0 = os.path.join(proj, "clickup-sync.json")
+    c0 = json.load(open(cfgp0)); c0["pages"][0]["truncate_at"] = "## Kept local"
+    open(cfgp0, "w").write(json.dumps(c0))
+    code, out = py("check_preservation.py", "--ref", "HEAD", cwd=proj)
+    check("missing truncate_at marker fails check_preservation", code == 1 and "marker '## Kept local' is missing" in out, out)
+    open(sh, "a").write("\n## Kept local\nprivate tail\n")
+    code, out = py("check_preservation.py", "--ref", "HEAD", cwd=proj)
+    check("marker added since the ref is noted, not compared", "not in the HEAD version" in out
+          and "Kept local" not in out.split("NOTE")[0], out)
+    c0["pages"][0].pop("truncate_at"); open(cfgp0, "w").write(json.dumps(c0))
 
     # render: unresolved links are reported; a missing truncate marker stops the render
     open(sh, "a").write("\nSee [the old notes](files/build-9/GONE.md).\n")
@@ -236,6 +246,12 @@ class H(BaseHTTPRequestHandler):
         if f and not f.get("commit"):
             return self.send(f["code"], {"err": "fault"}, f.get("headers"))
         p = F.pages[pid]
+        if f and f.get("commit") == "half":
+            body["content"] = body["content"][: len(body["content"]) // 2]
+        if f and f.get("teammate"):
+            p["content"] += "\nA teammate appended this."
+            p["date_updated"] = F.now()
+            return self.send(f["code"], {"err": "fault"})
         p["content"] = body["content"] if mode == "replace" else p["content"] + body["content"]
         p["date_updated"] = F.now()
         F.log.append((pid, mode))
@@ -302,8 +318,18 @@ with tempfile.TemporaryDirectory() as tmp:
     F.on_write = teammate
     code, out = push("t6b", "--pages", "2")
     F.on_write = real_on_write
-    check("append when the page changed another way stops the run", code == 1 and "changed in another way" in out, out)
+    check("append when the page changed another way stops the run", code == 1 and "does not end with exactly this chunk" in out, out)
     push("t6c", "--pages", "2", "--allow-edited")
+    F.faults = [{"method": "PUT", "mode": "append", "code": 502, "commit": "half"}]
+    code, out = push("t6d", "--pages", "2")
+    check("half-landed append stops the run", code == 1 and "does not end with exactly this chunk" in out, out)
+    push("t6e", "--pages", "2", "--allow-edited")
+    F.faults = [{"method": "PUT", "mode": "append", "code": 503, "commit": True, "teammate": True}]
+    code, out = push("t6f", "--pages", "2")
+    check("append not landed while a teammate appended stops the run", code == 1
+          and "does not end with exactly this chunk" in out, out)
+    F.pages["pb"]["content"] = "Content is being written."
+    push("t6g", "--pages", "2", "--allow-edited")
     F.faults = [{"method": "PUT", "mode": "append", "code": 503}]
     code, out = push("t7", "--pages", "2")
     check("append refused with 503 is sent again", code == 0 and fp(F.pages["pb"]["content"]) == fp(big)
@@ -324,6 +350,12 @@ with tempfile.TemporaryDirectory() as tmp:
     check("page edited during the push is not overwritten", code == 1 and "STOPPED" in out
           and "Edited during the push." in F.pages["pb"]["content"], out)
     push("t10", "--allow-edited")
+    F.on_write = edit_b
+    code, out = push("t10b", "--allow-edited")
+    check("edit during a push stops it even with --allow-edited", code == 1 and "STOPPED" in out
+          and "Edited during the push." in F.pages["pb"]["content"], out)
+    F.pages["pb"]["content"] = "Content is being written."
+    push("t10c", "--allow-edited")
 
     def drop_draft(pid, mode):
         if pid == "pa":
@@ -334,6 +366,17 @@ with tempfile.TemporaryDirectory() as tmp:
     os.rename(os.path.join(tmp, "a.md.bak"), os.path.join(tmp, "a.md"))
     check("failed read-back comparison ends with exit 1", code == 1 and "READ-BACK COMPARISON FAILED" in out, out)
 
+    st = json.load(open(state_p))
+    F.pages["pa"]["content"] += "\nEdited, and ClickUp sent no date."
+    F.pages["pa"]["date_updated"] = 0
+    code, out = push("t11b", "--pages", "1")
+    check("edit is caught even when date_updated is missing", code != 0 and "were edited" in out, out)
+    F.pages["pa"]["date_updated"] = F.now()
+    push("t11c", "--pages", "1", "--allow-edited")
+    open(os.path.join(tmp, "a.md"), "w").write("")
+    code, out = push("t11d", "--pages", "1")
+    check("empty draft is refused", code == 1 and "is empty" in out, out)
+    open(os.path.join(tmp, "a.md"), "w").write(small)
     open(state_p, "w").write('{"pa": {"date_upd')
     code, out = push("t12")
     check("corrupt state file stops the push", code != 0 and "not valid JSON" in out, out)

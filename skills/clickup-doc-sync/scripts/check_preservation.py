@@ -94,10 +94,15 @@ def main():
 
     for f in docs:
         cut = pages.get(f, {}).get("truncate_at")
-        if cut and before[f]:
-            b, a = before[f], after[f]
-            if b[b.find(cut):] != a[a.find(cut):]:
-                fails.append(f"{f}: the part from '{cut}' on (kept off ClickUp) changed")
+        if not cut:
+            continue
+        b, a = before[f], after[f]
+        if a.find(cut) < 0:
+            fails.append(f"{f}: truncate_at marker '{cut}' is missing, so the whole doc would go on ClickUp")
+        elif b and b.find(cut) < 0:
+            print(f"NOTE {f}: '{cut}' is not in the {ref} version, so its tail was not compared")
+        elif b and b[b.find(cut):] != a[a.find(cut):]:
+            fails.append(f"{f}: the part from '{cut}' on (kept off ClickUp) changed")
 
     for f in docs:
         report["docs"][f] = {"before": stats(part(f, before[f])), "after": stats(part(f, after[f])),

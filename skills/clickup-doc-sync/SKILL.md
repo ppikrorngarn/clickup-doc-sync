@@ -67,7 +67,10 @@ by reading it back.
    link exists there: `python3 -I <skill>/scripts/render.py --check-bucket listing.txt` must report
    0 missing. The listing holds paths relative to the store prefix; for a bucket:
    `gcloud storage ls "gs://<bucket>/<prefix>/**" | sed 's#^gs://<bucket>/<prefix>/##' > listing.txt`.
-   An unstripped listing reports hundreds of false misses (render.py refuses one).
+   An unstripped listing reports hundreds of false misses (render.py refuses one). A `WARN ... links
+   point at no page or file` line lists links that resolve to nothing and were rendered as plain
+   text: fix each path in the master (render.py does not fail on them). render.py refuses a page
+   whose `truncate_at` marker is missing.
 3. **Lint:** `python3 -I <skill>/scripts/lint.py` must print 0 errors. It catches table rows whose
    column count differs from the header (a `|` inside a code span counts as a column: ClickUp
    answers HTTP 400 "Table rows have mismatched column counts"), forbidden words (names that must
@@ -94,7 +97,7 @@ by reading it back.
    first, it chunks the draft (`chunk.py`, then `chunk_oversized.py` for one block over the limit),
    sends part 1 as `replace` and the rest as `append`, each starting with "\n" so it does not glue
    onto the previous chunk's last line. Right before each page it checks the page again and stops
-   if someone edited it during the push. Then it reads the page back, runs `rbcmp.py`, and records
+   if someone edited it since the run began (with `--allow-edited` too). Then it reads the page back, runs `rbcmp.py`, and records
    the push in `push-state.json`. If the read-back comparison itself fails, the run ends with exit 1
    and names the pages to check by hand. Progress: `<chunks_dir>/PUSH-<id>-progress.log`. Every push needs
    its own Go; one push per Go, not one per edit.

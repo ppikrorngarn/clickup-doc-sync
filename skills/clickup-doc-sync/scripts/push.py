@@ -19,9 +19,10 @@ usage:
       Save the current ClickUp pages ({"pages": [...]}, text/md) for merging people's edits.
 
 Edit check: a page refuses to push when its ClickUp content changed after our last push (the state
-file keeps a digest of what we read back), and a page with no push recorded refuses too. Each page is
-checked again right before it is written. --allow-edited overrides, after the edits are merged into
-the local master or the page was checked by hand. Approval gate: no --go without the owner's "Go".
+file keeps a digest of what we read back), and a page with no push recorded refuses too.
+--allow-edited overrides that, after the edits are merged into the local master or the page was
+checked by hand. Each page is also checked right before it is written, even with --allow-edited:
+a change since the run began stops the run. Approval gate: no --go without the owner's "Go".
 """
 import argparse, hashlib, json, os, re, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request
 from datetime import datetime, timezone
@@ -120,10 +121,12 @@ class Api:
             'content': content, 'content_edit_mode': mode, 'content_format': 'text/md'}, retry_5xx)
 
     def append(self, page_id, content):
-        """Append without ever adding the same chunk twice. It reads the page first; after a
-        502/503/504 it reads it again: unchanged = the append did not land, send it again; the old
-        page plus more = it landed; anything else = stop and let a person look."""
+        """Append without ever adding the same chunk twice or skipping it. It reads the page first;
+        after a 502/503/504 it reads it again: unchanged = the append did not land, send it again;
+        exactly the old page plus this chunk = it landed; anything else (half a chunk, someone
+        else's text) = stop and let a person look."""
         before = fingerprint(self.get(page_id).get('content', ''))
+        expected = before + fingerprint(content)
         for attempt in range(4):
             try:
                 return self.write(page_id, content, 'append', retry_5xx=False)
@@ -133,11 +136,11 @@ class Api:
                 if page == before:
                     print(f'   {e}; the page did not change, sending the chunk again')
                     continue
-                if page.startswith(before):
-                    print(f'   {e}, but the page grew: the chunk landed, not resending')
+                if page == expected:
+                    print(f'   {e}, but the chunk is on the page: not resending')
                     return {}
-                raise RuntimeError(f'{e}; the page changed in another way meanwhile: '
-                                   'read it before resending anything')
+                raise RuntimeError(f'{e}; the page changed but does not end with exactly this chunk '
+                                   '(half of it, or someone else\'s text): read it before resending anything')
         raise RuntimeError(f'append to {page_id} failed 4 times with a server error')
 
 
@@ -199,11 +202,9 @@ def edited_since_push(page, d, state):
     st = state.get(page['page_id'])
     if not st:
         return None  # never pushed by push.py: compare date_updated with your push log by hand
-    if d.get('date_updated', 0) <= st['date_updated']:
-        return False
-    if st.get('digest'):  # a later date_updated with the content we read back is ClickUp's late stamp
+    if st.get('digest'):  # same content as our last read-back = not edited, whatever date_updated says
         return digest(d) != st['digest']
-    return d.get('date_updated', 0) > st['date_updated'] + EDIT_SLACK_MS
+    return d.get('date_updated', 0) > st.get('date_updated', 0) + EDIT_SLACK_MS  # state from before digests
 
 
 def cmd_plan(cfg, args):
@@ -279,8 +280,9 @@ def cmd_push(cfg, args):
 
     # refuse up front if any page was edited in ClickUp or has no push on record, so we rarely stop
     # half way for that reason; each page is checked again right before it is written (below)
+    seen = {p['page_id']: api.get(p['page_id']) for p in pages}  # each page as it was when the run began
     if not args.allow_edited:
-        checks = {p['order']: edited_since_push(p, api.get(p['page_id']), state) for p in pages}
+        checks = {p['order']: edited_since_push(p, seen[p['page_id']], state) for p in pages}
         blocked = [o for o, e in checks.items() if e]
         unknown = [o for o, e in checks.items() if e is None]
         if blocked:
@@ -296,7 +298,13 @@ def cmd_push(cfg, args):
         if os.path.exists(out_dir):
             sys.exit(f'{out_dir} already exists: use a new --id')
         parts = make_chunks(p['draft'], out_dir)
-        if not args.allow_edited and edited_since_push(p, api.get(p['page_id']), state):
+        if not parts:
+            note(f"page {p['order']} STOPPED: its draft {p['draft']} is empty; nothing sent. "
+                 f"Pages done: {[q['order'] for q in pages[:pages.index(p)]]}.")
+            sys.exit(1)
+        # changed since the run began? --allow-edited covers edits merged before the run, never new ones
+        cur, was = api.get(p['page_id']), seen[p['page_id']]
+        if cur.get('date_updated', 0) > was.get('date_updated', 0) and digest(cur) != digest(was):
             done = [q['order'] for q in pages[:pages.index(p)]]
             note(f"page {p['order']} STOPPED: edited in ClickUp during this push; nothing sent to it. "
                  f"Pages done: {done}. Merge the edit, then push the rest with a new --id.")
