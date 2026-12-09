@@ -6,8 +6,8 @@ scripts from (absolute paths also work). Only `target` and `pages` are required.
 | Field | Default | Meaning |
 |---|---|---|
 | `target.workspace_id` | required | The number after `app.clickup.com/` in any ClickUp URL. |
-| `target.doc_id` | required | The Doc ID, e.g. `abc123-4567` from `.../docs/abc123-4567` or `.../v/dc/abc123-4567`. |
-| `target.doc_url` | required | Base for page links: `https://app.clickup.com/<workspace>/docs/<doc_id>`. Page URL = this + `/` + page ID. |
+| `target.doc_id` | required | The Doc ID, e.g. `abc123-4567` from a Doc URL ending in `/docs/abc123-4567` or `/v/dc/abc123-4567`. |
+| `target.doc_url` | required | Base for page links: the Doc's URL as the browser shows it, `<workspace>/docs/<doc_id>` on the ClickUp app host. Page URL = this + `/` + page ID. |
 | `target.page_url_base` | `doc_url` + `/` | Override when your page links use another form. |
 | `pages[]` | required | One entry per page, see below. |
 | `drafts_dir` | `clickup-drafts` | Where render.py writes drafts. |
@@ -22,7 +22,7 @@ scripts from (absolute paths also work). Only `target` and `pages` are required.
 | `short_label_generic` | `NOTES.md`, `README.md`, `after`, `before`, ... | File or folder names too generic to be a label alone; the parent folder is added. |
 | `path_extensions` | `.json .csv .tsv .txt .log .md` | A code span with one of these (or a `/`) is treated as a path. |
 | `autolink_tlds` | `com io is de net org md json tsv csv txt` | Bare names ending in these get backticks so ClickUp does not auto-link them. |
-| `lint.forbidden_words` | none | Words that must not appear in any draft (case-insensitive, whole word). |
+| `lint.forbidden_words` | none | Words that must not appear in any draft (case-insensitive, whole word, code blocks included). |
 | `lint.max_cell` | `300` | Warn on table cells longer than this many visible characters. |
 | `check.path_pattern` | `files/...` | Regex for file paths that must stay cited. |
 | `check.anchor_pattern` | none | Regex for anchors that must stay cited, e.g. `METHODS\.md#[A-Za-z0-9_-]+`. |
@@ -42,7 +42,7 @@ scripts from (absolute paths also work). Only `target` and `pages` are required.
 | `draft` | Override the draft path (default `<drafts_dir>/<order>-<title slug>.md`). |
 | `short_labels` | `false` keeps full file paths as labels on this page. |
 | `lint_allow` | Words from `lint.forbidden_words` allowed on this page only. |
-| `truncate_at` | Push only the part before this line (e.g. `## File index`); the rest stays local. check_preservation.py checks the tail did not change. |
+| `truncate_at` | Push only the part before this line (e.g. `## File index`); the rest stays local. check_preservation.py checks the tail did not change. render.py refuses to render when the line is missing. |
 | `truncate_note` | Text that replaces the cut part. `{source_file_url}` becomes the store link to the full master. |
 
 ## files

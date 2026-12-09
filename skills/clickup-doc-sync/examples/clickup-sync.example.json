@@ -2,7 +2,7 @@
  "target": {
   "workspace_id": "1234567",
   "doc_id": "abc123-4567",
-  "doc_url": "https://app.clickup.com/1234567/docs/abc123-4567"
+  "doc_url": "<the Doc URL from your browser, ending in /docs/abc123-4567>"
  },
  "drafts_dir": "clickup-drafts",
  "env_file": ".env",

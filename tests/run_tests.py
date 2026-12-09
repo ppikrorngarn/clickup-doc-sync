@@ -97,5 +97,247 @@ with tempfile.TemporaryDirectory() as tmp:
     r = subprocess.run([sys.executable, "-I", os.path.join(S, "rbcmp.py"), big, big], capture_output=True, text=True)
     check("rbcmp finds no hunks against itself", "diff hunks 0" in r.stdout and "identical order: True" in r.stdout, r.stdout)
 
+
+# ---- fixes from review (2026-12-09): chunk order, stale parts, lint, refs, facts, render, push ----
+import json, re, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def py(script, *args, cwd, env=None):
+    e = dict(os.environ, **(env or {}))
+    r = subprocess.run([sys.executable, "-I", os.path.join(S, script), *args], cwd=cwd, capture_output=True, text=True, env=e)
+    return r.returncode, r.stdout + r.stderr
+
+
+def fp(t):
+    return re.sub(r"[^a-z0-9]+", "", t.lower())
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    # 1, 8: a table split into 10+ pieces is sent and verified in numeric order
+    big = os.path.join(tmp, "huge.md")
+    rows = [f"| R{i:05d} | {'y' * 400} |" for i in range(700)]
+    open(big, "w").write("# Huge\n\n| ID | Text |\n|---|---|\n" + "\n".join(rows) + "\n\nEnd.\n")
+    cdir = os.path.join(tmp, "c1")
+    py("chunk.py", big, cdir, cwd=tmp)
+    code, out = py("chunk_oversized.py", cdir, "--verify", big, cwd=tmp)
+    sys.path.insert(0, S)
+    import common
+    parts = common.part_files(cdir)
+    check("10+ sub-parts exist", sum(1 for f in parts if re.search(r"_\d\d\.md$", f)) >= 1, str(parts))
+    check("sub-parts verify OK in numeric order", code == 0 and "OK, parts rebuild" in out, out)
+    ids = [r for f in parts for r in re.findall(r"R\d{5}", open(os.path.join(cdir, f)).read())]
+    check("send order keeps the rows in order", ids == sorted(ids) and len(ids) == 700, str(parts[:12]))
+    a, b = os.path.join(cdir, parts[1]), os.path.join(cdir, parts[2])
+    ta, tb = open(a).read(), open(b).read()
+    open(a, "w").write(tb); open(b, "w").write(ta)
+    code, out = py("chunk_oversized.py", cdir, "--verify", big, cwd=tmp)
+    check("verify mismatch exits 1", code == 1 and "MISMATCH" in out, out)
+
+    # 2: chunk.py clears parts left by an earlier run
+    cdir2 = os.path.join(tmp, "c2")
+    os.makedirs(os.path.join(cdir2, "unsplit"))
+    for f in ("part01.md", "part07.md", "part03_2.md", "unsplit/part03.md"):
+        open(os.path.join(cdir2, f), "w").write("stale\n")
+    small = os.path.join(tmp, "small.md")
+    open(small, "w").write("# Small\n\nOne part.\n")
+    py("chunk.py", small, cdir2, cwd=tmp)
+    check("stale parts removed", common.part_files(cdir2) == ["part01.md"] and not os.path.exists(os.path.join(cdir2, "unsplit"))
+          and "One part." in open(os.path.join(cdir2, "part01.md")).read(), str(os.listdir(cdir2)))
+
+    # 3, 4: lint checks forbidden words in code blocks and refuses a missing --config
+    proj = os.path.join(tmp, "project")
+    shutil.copytree(os.path.join(FIX, "project"), proj, ignore=shutil.ignore_patterns("out"))
+    py("render.py", cwd=proj)
+    fence = os.path.join(tmp, "fence.md")
+    open(fence, "w").write("# T\n\n```plain\nthe codename is here\n```\n")
+    code, out = py("lint.py", "--config", os.path.join(proj, "clickup-sync.json"), fence, cwd=proj)
+    check("forbidden word inside a code block fails lint", code == 1 and "forbidden word 'codename'" in out, out)
+    code, out = py("lint.py", "--config", os.path.join(tmp, "missing.json"), fence, cwd=proj)
+    check("missing --config file is an error", code != 0 and "not found" in out, out)
+    code, out = py("lint.py", fence, cwd=tmp)
+    check("config-free lint says forbidden words are not checked", code == 0 and "not checked" in out, out)
+
+    # 10, facts: a bad --ref exits; lost tokens are found even when a longer token contains them
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "-q"], cwd=proj)
+    sh = os.path.join(proj, "START-HERE.md")
+    open(sh, "a").write("\nTotal 42 items on 2026-12-09.\n")
+    subprocess.run(g + ["add", "-A"], cwd=proj); subprocess.run(g + ["commit", "-qm", "base"], cwd=proj)
+    open(sh, "w").write(open(sh).read().replace("Total 42 items", "Total 1420 items"))
+    code, out = py("check_preservation.py", "--ref", "typod-ref", cwd=proj)
+    check("check_preservation refuses an unknown ref", code != 0 and "not a commit" in out, out)
+    code, out = py("check_facts.py", "--ref", "typod-ref", cwd=proj)
+    check("check_facts refuses an unknown ref", code != 0 and "not a commit" in out, out)
+    code, out = py("check_facts.py", "--ref", "HEAD", cwd=proj)
+    check("lost '42' reported although '1420' remains", "] 42" in out, out)
+    code, out = py("check_preservation.py", "--ref", "HEAD", cwd=proj)
+    check("check_preservation still works on a good ref", "PASS" in out or "FAIL" in out, out)
+
+    # render: unresolved links are reported; a missing truncate marker stops the render
+    open(sh, "a").write("\nSee [the old notes](files/build-9/GONE.md).\n")
+    code, out = py("render.py", cwd=proj)
+    check("unresolved link is reported", code == 0 and "WARN 1 links" in out and "files/build-9/GONE.md" in out, out)
+    cfgp = os.path.join(proj, "clickup-sync.json")
+    c = json.load(open(cfgp)); c["pages"][0]["truncate_at"] = "## Not in this file"
+    open(cfgp, "w").write(json.dumps(c))
+    code, out = py("render.py", cwd=proj)
+    check("missing truncate_at marker refuses to render", code != 0 and "not found" in out, out)
+
+
+# ---- push against a fake ClickUp server ----
+class Fake:
+    def __init__(self):
+        self.pages, self.faults, self.on_write, self.log = {}, [], None, []
+
+    def now(self):
+        return int(time.time() * 1000)
+
+
+F = Fake()
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, obj=None, headers=None):
+        raw = json.dumps(obj or {}).encode()
+        self.send_response(code)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def page_id(self):
+        return self.path.split("?")[0].rstrip("/").split("/")[-1]
+
+    def fault(self, method, mode):
+        for f in F.faults:
+            if f["method"] == method and f.get("mode") in (None, mode):
+                F.faults.remove(f)
+                return f
+        return None
+
+    def do_GET(self):
+        pid = self.page_id()
+        f = self.fault("GET", None)
+        if f:
+            return self.send(f["code"], {"err": "fault"}, f.get("headers"))
+        p = F.pages[pid]
+        self.send(200, {"id": pid, "name": p["name"], "content": p["content"], "date_updated": p["date_updated"]})
+
+    def do_PUT(self):
+        pid = self.page_id()
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        mode = body["content_edit_mode"]
+        f = self.fault("PUT", mode)
+        if f and not f.get("commit"):
+            return self.send(f["code"], {"err": "fault"}, f.get("headers"))
+        p = F.pages[pid]
+        p["content"] = body["content"] if mode == "replace" else p["content"] + body["content"]
+        p["date_updated"] = F.now()
+        F.log.append((pid, mode))
+        if F.on_write:
+            F.on_write(pid, mode)
+        if f:
+            return self.send(f["code"], {"err": "fault after commit"})
+        self.send(200, {})
+
+
+srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+ENV = {"CLICKUP_API_BASE": f"http://127.0.0.1:{srv.server_port}", "CLICKUP_API_TOKEN": "test-token"}
+
+with tempfile.TemporaryDirectory() as tmp:
+    small = "# Page A\n\nShort page.\n"
+    big = "# Page B\n\n" + "".join(f"Paragraph {i}: " + " ".join(f"w{i}x{j}" for j in range(110)) + " end end end\n\n" for i in range(60))
+    open(os.path.join(tmp, "a.md"), "w").write(small)
+    open(os.path.join(tmp, "b.md"), "w").write(big)
+    json.dump({"target": {"workspace_id": "1", "doc_id": "d1", "doc_url": "<doc url>"}, "render": False,
+               "drafts_dir": "out", "state_file": "out/push-state.json", "chunks_dir": "out/chunks",
+               "pages": [{"order": 1, "title": "A", "source": "a.md", "page_id": "pa"},
+                         {"order": 2, "title": "B", "source": "b.md", "page_id": "pb"}]},
+              open(os.path.join(tmp, "clickup-sync.json"), "w"))
+    for pid, name in (("pa", "A"), ("pb", "B")):
+        F.pages[pid] = {"name": name, "content": "Content is being written.", "date_updated": F.now()}
+    state_p = os.path.join(tmp, "out", "push-state.json")
+
+    def push(i, *extra):
+        return py("push.py", "push", "--id", i, "--go", *extra, cwd=tmp, env=ENV)
+
+    code, out = push("t1")
+    check("push refuses pages with no push recorded", code != 0 and "no push recorded" in out, out)
+    code, out = push("t2", "--allow-edited")
+    st = json.load(open(state_p))
+    check("first push with --allow-edited sends both pages", code == 0 and fp(F.pages["pb"]["content"]) == fp(big), out)
+    check("state keeps a content digest", all(v.get("digest") for v in st.values()), json.dumps(st))
+    check("big page used appends", ("pb", "append") in F.log, str(F.log))
+
+    F.pages["pa"]["date_updated"] += 5000  # ClickUp's late stamp, same content
+    code, out = py("push.py", "plan", "--pages", "1", cwd=tmp, env=ENV)
+    check("late date_updated with same content is not an edit", "no ClickUp edits" in out, out)
+    code, out = push("t3", "--pages", "1")
+    check("push allowed after a late stamp", code == 0, out)
+
+    st = json.load(open(state_p))
+    F.pages["pa"]["content"] += "\nA teammate's line."
+    F.pages["pa"]["date_updated"] = st["pa"]["date_updated"] + 3000  # inside the old 10 s slack
+    code, out = push("t4")
+    check("edit within 10 s of the push is caught", code != 0 and "were edited" in out and "teammate" in F.pages["pa"]["content"], out)
+    push("t5", "--allow-edited")
+
+    F.log.clear()
+    F.faults = [{"method": "PUT", "mode": "append", "code": 504, "commit": True}]
+    code, out = push("t6", "--pages", "2")
+    check("append that landed before a 504 is not sent twice", code == 0 and fp(F.pages["pb"]["content"]) == fp(big)
+          and "not resending" in out, out)
+    F.faults = [{"method": "PUT", "mode": "append", "code": 502, "commit": True}]
+    real_on_write = F.on_write
+
+    def teammate(pid, mode):
+        if mode == "append":
+            F.pages["pb"]["content"] = "Rewritten by a teammate."
+    F.on_write = teammate
+    code, out = push("t6b", "--pages", "2")
+    F.on_write = real_on_write
+    check("append when the page changed another way stops the run", code == 1 and "changed in another way" in out, out)
+    push("t6c", "--pages", "2", "--allow-edited")
+    F.faults = [{"method": "PUT", "mode": "append", "code": 503}]
+    code, out = push("t7", "--pages", "2")
+    check("append refused with 503 is sent again", code == 0 and fp(F.pages["pb"]["content"]) == fp(big)
+          and "sending the chunk again" in out, out)
+
+    F.faults = [{"method": "GET", "code": 429, "headers": {"X-RateLimit-Reset": str(int(time.time()) + 5)}}]
+    t0 = time.time()
+    code, out = push("t8", "--pages", "1")
+    check("429 waits for X-RateLimit-Reset", code == 0 and time.time() - t0 >= 4, f"{time.time() - t0:.1f}s\n{out}")
+
+    def edit_b(pid, mode):
+        if pid == "pa":
+            F.pages["pb"]["content"] += "\nEdited during the push."
+            F.pages["pb"]["date_updated"] = F.now() + 1000
+            F.on_write = None
+    F.on_write = edit_b
+    code, out = push("t9")
+    check("page edited during the push is not overwritten", code == 1 and "STOPPED" in out
+          and "Edited during the push." in F.pages["pb"]["content"], out)
+    push("t10", "--allow-edited")
+
+    def drop_draft(pid, mode):
+        if pid == "pa":
+            os.rename(os.path.join(tmp, "a.md"), os.path.join(tmp, "a.md.bak"))
+            F.on_write = None
+    F.on_write = drop_draft
+    code, out = push("t11", "--pages", "1")
+    os.rename(os.path.join(tmp, "a.md.bak"), os.path.join(tmp, "a.md"))
+    check("failed read-back comparison ends with exit 1", code == 1 and "READ-BACK COMPARISON FAILED" in out, out)
+
+    open(state_p, "w").write('{"pa": {"date_upd')
+    code, out = push("t12")
+    check("corrupt state file stops the push", code != 0 and "not valid JSON" in out, out)
+    srv.shutdown()
+
 print(f"\n{len(fails)} failed" if fails else "\nall tests passed")
 sys.exit(1 if fails else 0)

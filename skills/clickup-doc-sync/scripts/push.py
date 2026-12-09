@@ -18,10 +18,12 @@ usage:
   python3 -I <skill>/scripts/push.py pull [--pages 1,2] [--out FILE.json]
       Save the current ClickUp pages ({"pages": [...]}, text/md) for merging people's edits.
 
-Pages refuse to push when ClickUp shows edits after our last push (--allow-edited overrides, after
-the edits are merged into the local master). Approval gate: no --go without the owner's explicit "Go".
+Edit check: a page refuses to push when its ClickUp content changed after our last push (the state
+file keeps a digest of what we read back), and a page with no push recorded refuses too. Each page is
+checked again right before it is written. --allow-edited overrides, after the edits are merged into
+the local master or the page was checked by hand. Approval gate: no --go without the owner's "Go".
 """
-import argparse, json, os, re, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import argparse, hashlib, json, os, re, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,8 +31,8 @@ sys.path.insert(0, HERE)
 import common  # noqa: E402
 
 STATE = CHUNKS = ENV_FILE = None  # set from the config in main()
-API = 'https://api.clickup.com/api/v3'
-EDIT_SLACK_MS = 10_000  # ClickUp stamps date_updated a few seconds after our last append
+API = os.environ.get('CLICKUP_API_BASE', 'https://api.clickup.com/api/v3')  # the tests point this at a fake server
+EDIT_SLACK_MS = 10_000  # only for state written before digests: ClickUp stamps date_updated late
 
 
 def token():
@@ -47,10 +49,36 @@ def token():
 
 
 def ssl_ctx():
-    # python.org builds ship without a CA bundle; fall back to the macOS one
-    if os.path.exists('/etc/ssl/cert.pem'):
-        return ssl.create_default_context(cafile='/etc/ssl/cert.pem')
+    # Honors SSL_CERT_FILE. A python.org macOS build without its
+    # "Install Certificates" step needs SSL_CERT_FILE set to the system bundle.
     return ssl.create_default_context()
+
+
+class ServerError(RuntimeError):
+    """A 502/503/504 on a write that must not be repeated blindly: the server may have applied it."""
+
+
+def retry_wait(e, attempt):
+    """Seconds to wait before retry `attempt`: Retry-After (seconds), X-RateLimit-Reset (epoch) on a
+    429, never less than the backoff 2, 4, 8, 16 s, never more than two minutes."""
+    wait = 2 ** (attempt + 1)
+    ra = (e.headers.get('Retry-After') or '').strip()
+    if ra.isdigit():
+        wait = max(wait, int(ra))
+    reset = (e.headers.get('X-RateLimit-Reset') or '').strip()
+    if e.code == 429 and reset.isdigit():
+        r = int(reset) / (1000 if int(reset) > 10 ** 11 else 1)
+        wait = max(wait, int(r - time.time()) + 1)
+    return min(wait, 120)
+
+
+def fingerprint(text):
+    """Letters and digits only, lower case: survives the escaping and spacing ClickUp changes."""
+    return re.sub(r'[^a-z0-9]+', '', text.lower())
+
+
+def digest(d):
+    return hashlib.sha256(d.get('content', '').encode('utf-8')).hexdigest()
 
 
 class Api:
@@ -60,7 +88,7 @@ class Api:
         self.tok = token()
         self.ctx = ssl_ctx()
 
-    def call(self, method, path, body=None):
+    def call(self, method, path, body=None, retry_5xx=True):
         data = json.dumps(body).encode() if body is not None else None
         for attempt in range(5):
             req = urllib.request.Request(self.base + path, data=data, method=method, headers={
@@ -71,9 +99,12 @@ class Api:
                     return json.loads(raw) if raw.strip() else {}
             except urllib.error.HTTPError as e:
                 msg = e.read()[:500].decode('utf-8', 'replace')
-                # retry only when nothing was written: rate limit or a server error before processing
+                # a 429 was not processed. A 502/503/504 may have been: callers whose write is not
+                # safe to repeat (append) pass retry_5xx=False and check the page instead.
+                if e.code in (502, 503, 504) and not retry_5xx:
+                    raise ServerError(f'{method} {path}: HTTP {e.code} {msg}')
                 if e.code in (429, 502, 503, 504) and attempt < 4:
-                    wait = int(e.headers.get('Retry-After') or 0) or 2 ** (attempt + 1)
+                    wait = retry_wait(e, attempt)
                     print(f'   HTTP {e.code}, retrying in {wait}s')
                     time.sleep(wait)
                     continue
@@ -84,9 +115,30 @@ class Api:
     def get(self, page_id):
         return self.call('GET', f'/{page_id}?content_format=text/md')
 
-    def write(self, page_id, content, mode):
+    def write(self, page_id, content, mode, retry_5xx=True):
         return self.call('PUT', f'/{page_id}', {
-            'content': content, 'content_edit_mode': mode, 'content_format': 'text/md'})
+            'content': content, 'content_edit_mode': mode, 'content_format': 'text/md'}, retry_5xx)
+
+    def append(self, page_id, content):
+        """Append without ever adding the same chunk twice. It reads the page first; after a
+        502/503/504 it reads it again: unchanged = the append did not land, send it again; the old
+        page plus more = it landed; anything else = stop and let a person look."""
+        before = fingerprint(self.get(page_id).get('content', ''))
+        for attempt in range(4):
+            try:
+                return self.write(page_id, content, 'append', retry_5xx=False)
+            except ServerError as e:
+                time.sleep(2 ** (attempt + 1))
+                page = fingerprint(self.get(page_id).get('content', ''))
+                if page == before:
+                    print(f'   {e}; the page did not change, sending the chunk again')
+                    continue
+                if page.startswith(before):
+                    print(f'   {e}, but the page grew: the chunk landed, not resending')
+                    return {}
+                raise RuntimeError(f'{e}; the page changed in another way meanwhile: '
+                                   'read it before resending anything')
+        raise RuntimeError(f'append to {page_id} failed 4 times with a server error')
 
 
 def now():
@@ -98,7 +150,12 @@ def ms_utc(ms):
 
 
 def load_json(path, default):
-    return json.load(open(path, encoding='utf-8')) if os.path.exists(path) else default
+    if not os.path.exists(path):
+        return default
+    try:
+        return json.load(open(path, encoding='utf-8'))
+    except json.JSONDecodeError as e:
+        sys.exit(f'{path} is not valid JSON ({e}): restore it from git; the edit check depends on it')
 
 
 def pick(cfg, pages_arg):
@@ -121,12 +178,14 @@ def save_readback(page, d, tag):
 
 
 def rbcmp(draft, export_path, page_id, max_hunks):
+    """Returns (output, ok); ok is False when rbcmp.py itself failed (no comparison was made)."""
     if not os.path.exists(draft):
-        return f'draft bytes ? DRAFT MISSING: {draft} (run render.py first)'
+        return f'draft bytes ? DRAFT MISSING: {draft} (run render.py first)', False
     out = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'rbcmp.py'), draft,
                           f'{export_path}::{page_id}', '--max-hunks', str(max_hunks)],
                          capture_output=True, text=True)
-    return out.stdout + out.stderr
+    text = out.stdout + out.stderr
+    return text, out.returncode == 0 and 'diff hunks' in text
 
 
 def summary(rb):
@@ -136,9 +195,14 @@ def summary(rb):
 
 
 def edited_since_push(page, d, state):
+    """True: the page changed after our last push. False: it did not. None: no push recorded."""
     st = state.get(page['page_id'])
     if not st:
         return None  # never pushed by push.py: compare date_updated with your push log by hand
+    if d.get('date_updated', 0) <= st['date_updated']:
+        return False
+    if st.get('digest'):  # a later date_updated with the content we read back is ClickUp's late stamp
+        return digest(d) != st['digest']
     return d.get('date_updated', 0) > st['date_updated'] + EDIT_SLACK_MS
 
 
@@ -154,15 +218,17 @@ def cmd_plan(cfg, args):
                 None: 'no push.py push recorded: check date_updated against your push log'}[ed]
         print(f"\n== page {p['order']} {p['title']}  updated {ms_utc(d.get('date_updated'))}  [{flag}]")
         print(f'   read-back: {path}')
-        rb = rbcmp(p['draft'], path, p['page_id'], args.max_hunks)
-        print('\n'.join('   ' + l for l in (rb.splitlines() if args.verbose else summary(rb))))
+        rb, ok = rbcmp(p['draft'], path, p['page_id'], args.max_hunks)
+        if not ok:
+            print('   READ-BACK COMPARISON FAILED:')
+        print('\n'.join('   ' + l for l in (rb.splitlines() if args.verbose or not ok else summary(rb))))
 
 
 def cmd_pull(cfg, args):
     api = Api(cfg)
     pages = [api.get(p['page_id']) for p in pick(cfg, args.pages)]
     out = args.out or os.path.join(CHUNKS, 'readback', f"pull-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.json")
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    os.makedirs(os.path.dirname(out) or '.', exist_ok=True)
     json.dump({'pages': pages}, open(out, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     for d in pages:
         print(f"{d['name']}: {len(d.get('content', '').encode())} bytes, updated {ms_utc(d.get('date_updated'))}")
@@ -178,7 +244,7 @@ def make_chunks(draft, out_dir):
                             '--verify', draft], capture_output=True, text=True)
         if v.returncode != 0:
             raise RuntimeError(f'chunk_oversized.py failed for {draft}:\n{v.stdout}{v.stderr}')
-    parts = sorted(f for f in os.listdir(out_dir) if re.fullmatch(r'part[\d_]+\.md', f))
+    parts = common.part_files(out_dir)
     for f in parts:
         if len(open(os.path.join(out_dir, f), 'rb').read()) > 24000:
             raise RuntimeError(f'{out_dir}/{f} is still over 24000 bytes')
@@ -186,7 +252,11 @@ def make_chunks(draft, out_dir):
 
 
 def cmd_push(cfg, args):
-    pages = sorted(pick(cfg, args.pages), key=lambda p: os.path.getsize(p['draft']))  # smallest first
+    pages = pick(cfg, args.pages)
+    missing = [p['draft'] for p in pages if not os.path.exists(p['draft'])]
+    if missing:
+        sys.exit(f'Drafts missing (run render.py first): {missing}')
+    pages = sorted(pages, key=lambda p: os.path.getsize(p['draft']))  # smallest first
     if not args.go:
         with tempfile.TemporaryDirectory() as tmp:
             for p in pages:
@@ -197,6 +267,7 @@ def cmd_push(cfg, args):
         print('\nDry run: nothing sent. Add --go after the owner says Go.')
         return
     api, state = Api(cfg), load_json(STATE, {})
+    os.makedirs(CHUNKS, exist_ok=True)
     log_path = os.path.join(CHUNKS, f'PUSH-{args.id}-progress.log')
     log = open(log_path, 'a', encoding='utf-8')
 
@@ -206,20 +277,30 @@ def cmd_push(cfg, args):
         log.write(line + '\n')
         log.flush()
 
-    # refuse up front if any page was edited in ClickUp, so we never stop half way for that reason
-    blocked = []
-    for p in pages:
-        if edited_since_push(p, api.get(p['page_id']), state) and not args.allow_edited:
-            blocked.append(p['order'])
-    if blocked:
-        sys.exit(f'Pages {blocked} were edited in ClickUp after the last push. Run `plan`, merge the '
-                 'edits into the local masters, then push again with --allow-edited.')
+    # refuse up front if any page was edited in ClickUp or has no push on record, so we rarely stop
+    # half way for that reason; each page is checked again right before it is written (below)
+    if not args.allow_edited:
+        checks = {p['order']: edited_since_push(p, api.get(p['page_id']), state) for p in pages}
+        blocked = [o for o, e in checks.items() if e]
+        unknown = [o for o, e in checks.items() if e is None]
+        if blocked:
+            sys.exit(f'Pages {blocked} were edited in ClickUp after the last push. Run `plan`, merge the '
+                     'edits into the local masters, then push again with --allow-edited.')
+        if unknown:
+            sys.exit(f'Pages {unknown} have no push recorded in {STATE}. Check them in ClickUp (`plan` '
+                     'shows date_updated) or restore the state file from git, then push with --allow-edited.')
+    bad_readback = []
     for p in pages:
         stem = os.path.splitext(os.path.basename(p['draft']))[0]
         out_dir = os.path.join(CHUNKS, f'{stem}-push-{args.id}')
         if os.path.exists(out_dir):
             sys.exit(f'{out_dir} already exists: use a new --id')
         parts = make_chunks(p['draft'], out_dir)
+        if not args.allow_edited and edited_since_push(p, api.get(p['page_id']), state):
+            done = [q['order'] for q in pages[:pages.index(p)]]
+            note(f"page {p['order']} STOPPED: edited in ClickUp during this push; nothing sent to it. "
+                 f"Pages done: {done}. Merge the edit, then push the rest with a new --id.")
+            sys.exit(1)
         note(f"page {p['order']} start: {len(parts)} chunks from {out_dir}")
         for i, f in enumerate(parts):
             body = open(f, encoding='utf-8').read()
@@ -227,7 +308,7 @@ def cmd_push(cfg, args):
             if mode == 'append' and not body.startswith('\n'):
                 body = '\n' + body
             try:
-                api.write(p['page_id'], body, mode)
+                api.write(p['page_id'], body, mode) if mode == 'replace' else api.append(p['page_id'], body)
             except RuntimeError as e:
                 note(f"page {p['order']} PARTIAL: {os.path.basename(f)} ({mode}) failed: {e}")
                 note(f"Pages not started: {[q['order'] for q in pages[pages.index(p) + 1:]]}")
@@ -235,12 +316,19 @@ def cmd_push(cfg, args):
             note(f"page {p['order']} {os.path.basename(f)} {mode} ok ({len(body.encode())} bytes)")
         d = api.get(p['page_id'])
         rb_path = save_readback(p, d, f'push-{args.id}')
-        rb = rbcmp(p['draft'], rb_path, p['page_id'], args.max_hunks)
+        rb, ok = rbcmp(p['draft'], rb_path, p['page_id'], args.max_hunks)
         open(os.path.join(out_dir, 'readback-rbcmp.txt'), 'w', encoding='utf-8').write(rb)
         state[p['page_id']] = {'order': p['order'], 'push_id': args.id, 'pushed_at': now(),
-                               'date_updated': d.get('date_updated', 0)}
-        json.dump(state, open(STATE, 'w', encoding='utf-8'), indent=1)
-        note(f"page {p['order']} done; read-back: " + ' | '.join(summary(rb)))
+                               'date_updated': d.get('date_updated', 0), 'digest': digest(d)}
+        common.write_json_atomic(STATE, state)
+        if not ok:
+            bad_readback.append(p['order'])
+            note(f"page {p['order']} sent, but the READ-BACK COMPARISON FAILED: " + ' | '.join(summary(rb)))
+        else:
+            note(f"page {p['order']} done; read-back: " + ' | '.join(summary(rb)))
+    if bad_readback:
+        note(f'all pages sent; read-back comparison failed for pages {bad_readback}: check them by hand')
+        sys.exit(1)
     note('all pages done')
 
 

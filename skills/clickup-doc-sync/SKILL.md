@@ -16,7 +16,8 @@ by reading it back.
   on ClickUp.
 - **Tools needed:** Python 3.9+ (standard library only), a personal ClickUp API token in
   `CLICKUP_API_TOKEN` (exported, or a `CLICKUP_API_TOKEN=` line in the `.env` file the config names),
-  and git for the loss checks. A ClickUp MCP server ("the connector" below; any agent with one
+  and git for the loss checks. On a python.org macOS Python, run its "Install Certificates" step
+  once, or set `SSL_CERT_FILE` to the system CA bundle, or HTTPS calls fail certificate checks. A ClickUp MCP server ("the connector" below; any agent with one
   works) creates the Doc and stub pages once per Doc (or make them by hand in ClickUp) and is the
   slow fallback. A browser automation tool that can upload files (for example Claude in Chrome) is
   needed only to paste images or files into a page.
@@ -48,7 +49,7 @@ by reading it back.
    ClickUp role may not let you attach a Doc to a list; a parent page in a Doc you can edit works.
 2. Create one stub page per master (`clickup_create_document_page`, content "Content is being
    added.") to get the page IDs. Numbered titles, in reading order. Without a ClickUp MCP, make the
-   Doc and pages by hand in ClickUp and copy the IDs from their URLs (`.../docs/<doc_id>/<page_id>`).
+   Doc and pages by hand in ClickUp and copy the IDs from their URLs (the part after `/docs/` is `<doc_id>/<page_id>`).
 3. Write `clickup-sync.json` in the project folder: `target` (workspace ID, Doc ID, Doc URL) and
    one `pages` entry per page (`order`, `title`, `source`, `page_id`). Add `files` only if you
    link files into a store. Masters with YAML front matter: `"strip_front_matter": true`. Masters
@@ -78,18 +79,24 @@ by reading it back.
    - `python3 -I <skill>/scripts/check_facts.py --ref <last pushed commit>`: explain every number,
      time, ID or name token that disappeared (moved, reworded, or a correction with a Change
      history entry).
+   Both exit with an error when `--ref` is not a commit, so a typo cannot pass with an empty baseline.
    Show the owner the drafts and the check results. Push only after an explicit OK.
 5. **Plan:** `python3 -I <skill>/scripts/push.py plan` reads every page back, diffs it against its
    draft and flags pages **edited in ClickUp since the last push.py push**. People edit more than
    status cells (a heading, a table row). For a flagged page: `push.py pull --pages N`, merge the
    edit into the master, render again, then push with `--allow-edited`. A page never pushed by
-   push.py has no record: compare its `date_updated` with your own push log by hand.
+   push.py has no record, and push refuses it: compare its `date_updated` with your own push log
+   (or, for a new Doc, confirm it still holds only the stub text), then push with `--allow-edited`.
+   The record (`push-state.json`) keeps a digest of each page as read back, so a later
+   `date_updated` with the same content is not an edit; commit it with the masters.
 6. **Dry run, then push:** `push.py push --id <YYYYMMDDx>` shows chunk counts and sends nothing.
    After the owner's "Go": `push.py push --id <YYYYMMDDx> --go [--pages 1,7]`. Per page, smallest
    first, it chunks the draft (`chunk.py`, then `chunk_oversized.py` for one block over the limit),
    sends part 1 as `replace` and the rest as `append`, each starting with "\n" so it does not glue
-   onto the previous chunk's last line. Then it reads the page back, runs `rbcmp.py`, and records
-   the push in `push-state.json`. Progress: `<chunks_dir>/PUSH-<id>-progress.log`. Every push needs
+   onto the previous chunk's last line. Right before each page it checks the page again and stops
+   if someone edited it during the push. Then it reads the page back, runs `rbcmp.py`, and records
+   the push in `push-state.json`. If the read-back comparison itself fails, the run ends with exit 1
+   and names the pages to check by hand. Progress: `<chunks_dir>/PUSH-<id>-progress.log`. Every push needs
    its own Go; one push per Go, not one per edit.
 7. **Verify** the read-back for each page: headings identical and in order, last line present, no
    URL missing or extra, diff hunks 0 or only the expected quirks
@@ -137,7 +144,10 @@ images again if the `![](...)` lines are gone.
 - **After any 500 retries,** wait about a minute and run `push.py plan` again: a late replace from an
   earlier try can land in the middle of a retry's appends. Re-push any page whose headings or URLs
   are short.
-- push.py retries only 429, 502, 503 and 504 (nothing was written); any other error stops the run.
+- push.py waits and retries a 429 (using `Retry-After` and `X-RateLimit-Reset`), and a 502, 503 or
+  504 on a `replace` (sending the same page again is harmless). After a 502, 503 or 504 on an
+  `append` it compares the page with how it looked just before that append: unchanged means the
+  chunk is sent again, the old page plus more means it landed, anything else stops the run. Any other error stops the run.
 
 ## Connector fallback
 

@@ -30,6 +30,7 @@ SRC2URL = {p["source"]: common.page_url(cfg, p["page_id"]) for p in PAGES if p.g
 NAME2URL = {os.path.basename(s): u for s, u in SRC2URL.items()}
 LOCAL = os.path.abspath(".") + "/"
 used = []  # (kind, path) file targets, for the bucket check
+unresolved = []  # link targets that matched no page or file (rendered as plain labels)
 
 EV_ROOT = EV.get("root", "files").rstrip("/")
 DIRECT = tuple(EV.get("direct_prefixes", [EV_ROOT + "/"]))
@@ -152,6 +153,8 @@ def conv(text, short_labels=True):
         if f == "":
             return label  # in-page anchors do not work in ClickUp
         r = resolve(f)
+        if not r:
+            unresolved.append(target)
         return f"[{label}]({url(r)})" if r else label
     text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, text)
 
@@ -222,7 +225,10 @@ def main():
         else:
             t = open(p["source"], encoding="utf-8").read()
             cut = p.get("truncate_at")
-            if cut and t.find(cut) > 0:
+            if cut and t.find(cut) <= 0:
+                sys.exit(f"{p['source']}: truncate_at marker {cut!r} not found. Refusing to render: the part "
+                         "meant to stay off ClickUp would be pushed. Restore the marker or update the config.")
+            if cut:
                 note = p.get("truncate_note", "")
                 if "{source_file_url}" in note:
                     note = note.format(source_file_url=FILE(p["source"]))
@@ -232,6 +238,10 @@ def main():
             body = conv(t, short_labels=p.get("short_labels", True)) if cfg.get("rewrite_links", True) else t
         open(p["draft"], "w", encoding="utf-8").write(body)
     print("rendered", len(PAGES), "pages;", len(used), "file links")
+    if unresolved:
+        print(f"WARN {len(unresolved)} links point at no page or file and were rendered as plain text:")
+        for t in sorted(set(unresolved))[:30]:
+            print("  ", t)
     if "--check-bucket" in sys.argv:
         listing = set(l.strip() for l in open(sys.argv[sys.argv.index("--check-bucket") + 1]))
         if listing and all(l.startswith("gs://") for l in list(listing)[:20]):

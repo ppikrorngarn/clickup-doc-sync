@@ -27,7 +27,7 @@ STRIKE = re.compile(r"~~(.+?)~~", re.S)
 
 def at_ref(ref, f):
     r = subprocess.run(["git", "show", f"{ref}:{f}"], capture_output=True, text=True)
-    return r.stdout if r.returncode == 0 else ""  # a doc added since ref
+    return r.stdout if r.returncode == 0 else ""  # a doc added since ref (the ref itself is checked in main)
 
 
 def norm(s):
@@ -53,6 +53,7 @@ def main():
     chk = cfg.get("check", {})
     pages = {p["source"]: p for p in common.source_pages(cfg)}
     ref = sys.argv[sys.argv.index("--ref") + 1] if "--ref" in sys.argv else "HEAD"
+    common.resolve_ref(ref)
     docs = [sys.argv[sys.argv.index("--doc") + 1]] if "--doc" in sys.argv else list(pages)
 
     def part(f, t):

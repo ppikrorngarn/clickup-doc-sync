@@ -12,9 +12,13 @@ usage: python3 chunk_oversized.py <chunks_dir> [limit_bytes=22000] [trigger_byte
   and only a single bullet bigger than the limit is cut at its nested "  - " children.
 - Finally it rebuilds each draft from the parts (repeated table headers removed) when you pass
   --verify <draft.md>.
-Send order is the sorted file names: part01, part02_1, part02_2, part03, ...
+Send order is the numeric order of the file names (common.part_files): part01, part02_1, part02_2, ...,
+part02_10, part03. --verify exits 1 when the parts do not rebuild the draft.
 """
 import os, re, shutil, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common  # noqa: E402
 
 
 def blen(s):
@@ -75,7 +79,7 @@ def split_list(lines, limit):
 
 
 def verify(chunks_dir, draft):
-    files = sorted(f for f in os.listdir(chunks_dir) if f.endswith(".md"))
+    files = common.part_files(chunks_dir)
     out = []
     for f in files:
         text = open(os.path.join(chunks_dir, f), encoding="utf-8").read()
@@ -103,9 +107,9 @@ def main():
     d = args[0]
     limit = int(args[1]) if len(args) > 1 else 22000
     trigger = int(args[2]) if len(args) > 2 else 24000
-    for f in sorted(os.listdir(d)):
+    for f in common.part_files(d):
         p = os.path.join(d, f)
-        if not (f.endswith(".md") and re.match(r"part\d+\.md$", f)):
+        if not re.fullmatch(r"part\d+\.md", f):
             continue
         text = open(p, encoding="utf-8").read()
         if blen(text) <= trigger:
@@ -123,8 +127,8 @@ def main():
             open(os.path.join(d, f"{base}_{i}.md"), "w", encoding="utf-8").write(s)
             sizes.append(blen(s))
         print(f, "->", len(pieces), "parts", sizes, "table" if lines[0].startswith("|") else "list")
-    if draft:
-        verify(d, draft)
+    if draft and not verify(d, draft):
+        sys.exit(1)
 
 
 if __name__ == "__main__":
