@@ -102,6 +102,9 @@ def main():
     else:
         allow = {}
         print(f"NOTE no {common.config_path()} here: forbidden words are not checked")
+    missing = [p for p in args if not os.path.exists(p)]
+    if missing:
+        sys.exit(f"Drafts missing (run render.py first): {', '.join(missing)}")
     bad = 0
     for path in args:
         ok = allow.get(os.path.normpath(path), set())

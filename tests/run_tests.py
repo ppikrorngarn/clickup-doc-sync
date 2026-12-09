@@ -203,7 +203,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copytree(os.path.join(FIX, "project"), proj, ignore=shutil.ignore_patterns("out"))
     sh, store = os.path.join(proj, "START-HERE.md"), os.path.join(proj, "pages", "store.md")
     open(sh, "a").write("\nTotal 12 items.\n")
-    open(store, "a").write("\nShipped on 2026-12-02.\n")
+    open(store, "a").write("\nShipped on 2026-12-02.\nKept in `files/build-1/store-only.txt`.\n")
     subprocess.run(["git", "init", "-q"], cwd=repo)
     subprocess.run(g + ["add", "-A"], cwd=repo); subprocess.run(g + ["commit", "-qm", "base"], cwd=repo)
     original = open(sh).read()
@@ -219,6 +219,13 @@ with tempfile.TemporaryDirectory() as tmp:
     check("a path moved to a static page is not lost", "no longer cited" not in out, out)
     code, out = py("check_preservation.py", "--ref", "HEAD", "--doc", "START-HERE.md", cwd=proj)
     check("--doc still searches every current page", "no longer cited" not in out, out)
+    keep_store = open(store).read()
+    open(sh, "w").write(original)
+    open(store, "w").write("Store page.\n")
+    code, out = py("check_preservation.py", "--ref", "HEAD", cwd=proj)
+    check("a path deleted from a static page fails check_preservation",
+          code == 1 and "no longer cited" in out, out)
+    open(store, "w").write(keep_store)
 
     open(sh, "w").write(original.replace("Total 12 items.\n", "Total items 1"))
     open(store, "w").write("2 more lines.\n")
@@ -231,12 +238,15 @@ with tempfile.TemporaryDirectory() as tmp:
     code, out = py("check_facts.py", "--ref", "HEAD", cwd=proj)
     check("no token is made across the master and static page boundary", "] 12" in out, out)
 
-    open(sh, "w").write(original + "\n```markdown\nExample: [Methods](METHODS.md) and `files/build-1/NOTES.md`\n```\n")
+    open(sh, "w").write(original + "\n```markdown\nExample: [Methods](METHODS.md) and `files/build-1/NOTES.md`\n"
+                        '<a id="anchor-example"></a>\nRow (how: [x](METHODS.md#a))\n```\n')
     open(store, "w").write("Store.\n")
     py("render.py", cwd=proj)
     d = open(os.path.join(proj, "out/drafts/01-1-start-here.md")).read()
     check("links inside a fenced example stay as written",
           "Example: [Methods](METHODS.md) and `files/build-1/NOTES.md`" in d, d[-400:])
+    check("anchors and collapsible links inside a fence stay as written",
+          '<a id="anchor-example"></a>' in d and "Row (how: [x](METHODS.md#a))" in d, d[-400:])
     check("links outside fences are still rewritten", "](https://storage.example.com/" in d, d[:600])
 
     # a page listed at the ref but unreadable (damaged repo) must stop the check, not pass it
@@ -257,6 +267,13 @@ with tempfile.TemporaryDirectory() as tmp:
     joined = "".join(open(os.path.join(cdir, f), encoding="utf-8").read() for f in common.part_files(cdir))
     check("chunk.py keeps Thai text under a non-UTF-8 locale", rc.returncode == 0
           and joined.rstrip("\n") == open(thai, encoding="utf-8").read().rstrip("\n"), rc.stderr[-400:])
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    shutil.copytree(os.path.join(FIX, "project"), os.path.join(tmp, "p"), ignore=shutil.ignore_patterns("out"))
+    code, out = py("lint.py", cwd=os.path.join(tmp, "p"))
+    check("lint without rendered drafts says so cleanly", code != 0 and "Drafts missing" in out
+          and "Traceback" not in out, out)
 
 
 # ---- push against a fake ClickUp server ----
@@ -308,6 +325,9 @@ class H(BaseHTTPRequestHandler):
         mode = body["content_edit_mode"]
         f = self.fault("PUT", mode)
         if f and not f.get("commit"):
+            if f.get("drop"):
+                self.close_connection = True
+                return  # no answer at all: the client sees the connection close
             return self.send(f["code"], {"err": "fault"}, f.get("headers"))
         p = F.pages[pid]
         if f and f.get("commit") == "half":
@@ -321,6 +341,9 @@ class H(BaseHTTPRequestHandler):
         F.log.append((pid, mode))
         if F.on_write:
             F.on_write(pid, mode)
+        if f and f.get("drop"):
+            self.close_connection = True
+            return
         if f:
             return self.send(f["code"], {"err": "fault after commit"})
         self.send(200, {})
@@ -385,6 +408,19 @@ with tempfile.TemporaryDirectory() as tmp:
     code, out = push("t6", "--pages", "2")
     check("append that landed before a 504 is not sent twice", code == 0 and fp(F.pages["pb"]["content"]) == fp(big)
           and "not resending" in out, out)
+    F.faults = [{"method": "PUT", "mode": "append", "code": 0, "commit": True, "drop": True}]
+    code, out = push("td1", "--pages", "2")
+    check("append that landed before a dropped connection is not sent twice", code == 0
+          and fp(F.pages["pb"]["content"]) == fp(big) and "not resending" in out, out)
+    F.faults = [{"method": "PUT", "mode": "append", "code": 0, "drop": True}]
+    code, out = push("td2", "--pages", "2")
+    check("append lost to a dropped connection is sent again", code == 0
+          and fp(F.pages["pb"]["content"]) == fp(big), out)
+    F.faults = [{"method": "PUT", "mode": "replace", "code": 0, "drop": True}]
+    code, out = push("td3", "--pages", "2")
+    check("a dropped connection on replace stops with a PARTIAL note, no traceback", code == 1
+          and "PARTIAL" in out and "Traceback" not in out, out)
+    push("td4", "--pages", "2")
     F.faults = [{"method": "PUT", "mode": "append", "code": 502, "commit": True}]
     real_on_write = F.on_write
 

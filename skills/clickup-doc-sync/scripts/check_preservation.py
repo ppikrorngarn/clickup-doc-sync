@@ -52,7 +52,9 @@ def main():
     pages = {p["source"]: p for p in common.source_pages(cfg)}
     ref = sys.argv[sys.argv.index("--ref") + 1] if "--ref" in sys.argv else "HEAD"
     common.resolve_ref(ref)
-    docs = [sys.argv[sys.argv.index("--doc") + 1]] if "--doc" in sys.argv else list(pages)
+    statics = [p["static"] for p in cfg["pages"] if p.get("static")]
+    # static pages are pushed verbatim, so text lost from one is checked like a master's
+    docs = [sys.argv[sys.argv.index("--doc") + 1]] if "--doc" in sys.argv else list(pages) + statics
 
     def part(f, t):
         cut = pages.get(f, {}).get("truncate_at")
@@ -64,7 +66,7 @@ def main():
     # where a path or struck text may have moved to: every current page, static pages included,
     # also when --doc limits which docs are checked
     corpus = "\n".join([open(f, encoding="utf-8").read() for f in pages]
-                       + [open(p["static"], encoding="utf-8").read() for p in cfg["pages"] if p.get("static")])
+                       + [open(f, encoding="utf-8").read() for f in statics])
     fails, report = [], {"ref": ref, "docs": {}}
 
     ev = re.compile(chk.get("path_pattern", r"files/[A-Za-z0-9_.*{}<>,/+=@%-]*[A-Za-z0-9_*}/>-]"))

@@ -24,7 +24,7 @@ file keeps a digest of what we read back), and a page with no push recorded refu
 checked by hand. Each page is also checked right before it is written, even with --allow-edited:
 a change since the run began stops the run. Approval gate: no --go without the owner's "Go".
 """
-import argparse, hashlib, json, os, re, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import argparse, hashlib, http.client, json, os, re, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -112,6 +112,12 @@ class Api:
                 raise RuntimeError(f'{method} {path}: HTTP {e.code} {msg}')
             except urllib.error.URLError as e:
                 raise RuntimeError(f'{method} {path}: {e.reason}')
+            except (OSError, http.client.HTTPException) as e:
+                # connection dropped or timed out mid-request: the write may or may not have
+                # landed, the same as a 502/503/504, so an append goes through its page check
+                if not retry_5xx:
+                    raise ServerError(f'{method} {path}: connection error {e!r}')
+                raise RuntimeError(f'{method} {path}: connection error {e!r}')
 
     def get(self, page_id):
         return self.call('GET', f'/{page_id}?content_format=text/md')

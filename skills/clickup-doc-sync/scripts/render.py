@@ -119,11 +119,16 @@ def collapse_links(text):
         return text
     one = rf"\[[^\]]+\]\({re.escape(c['source'])}#[^)]+\)"
     lst = rf"{re.escape(c['prefix'])}\s*{one}(?:(?:,\s*(?:and\s+)?|-){one})*"
-    n = len(re.findall(lst, text))
-    text = re.sub(rf"\s*\({lst}\)", "", text)
-    text = re.sub(rf"\s*[·,;]\s*{lst}", "", text)
-    text = re.sub(lst, "", text)
-    text = re.sub(r"[ \t]*Sources:[ \t]*[.;]?(?=[ \t]*$)", "", text, flags=re.M)  # a label left empty
+    n = 0
+
+    def drop(t):  # outside fenced blocks only: a code example keeps its links
+        nonlocal n
+        n += len(re.findall(lst, t))
+        t = re.sub(rf"\s*\({lst}\)", "", t)
+        t = re.sub(rf"\s*[·,;]\s*{lst}", "", t)
+        t = re.sub(lst, "", t)
+        return re.sub(r"[ \t]*Sources:[ \t]*[.;]?(?=[ \t]*$)", "", t, flags=re.M)  # a label left empty
+    text = outside_fences(text, drop)
     skip = c.get("skip_if_contains")
     if n and not (skip and skip in text):
         target = next(p for p in PAGES if p.get("source") == c["source"])
@@ -151,10 +156,6 @@ def outside_fences(text, fn):
 
 
 def conv(text, short_labels=True):
-    text = re.sub(r'<a id="[^"]*"></a>', "", text)
-    if short_labels:
-        text = collapse_links(text)
-
     def link(m):
         label, target = m.group(1), m.group(2)
         if target.startswith(("http://", "https://", "mailto:")):
@@ -171,10 +172,13 @@ def conv(text, short_labels=True):
             unresolved.append(target)
         return f"[{label}]({url(r)})" if r else label
 
-    def rewrite(t):
+    def rewrite(t):  # every rewrite runs outside fenced blocks only
+        t = re.sub(r'<a id="[^"]*"></a>', "", t)
         t = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, t)
         if EV:
             t = re.sub(r"(?<!\[)`([^`\n]+)`(?![\]\(])", code, t)
+            if EV.get("local_prefix_to"):
+                t = t.replace(LOCAL, EV["local_prefix_to"])
         return t
 
     def code(m):
@@ -186,11 +190,9 @@ def conv(text, short_labels=True):
         r = resolve(t)
         lab = short(t) if short_labels else t
         return f"[`{lab}`]({url(r)})" if r else m.group(0)
-    text = outside_fences(text, rewrite)
-    if EV:
-        if EV.get("local_prefix_to"):
-            text = text.replace(LOCAL, EV["local_prefix_to"])
-    return clickup_safe(text)
+    if short_labels:
+        text = collapse_links(text)  # skips fenced blocks itself; adds its pointer line once
+    return clickup_safe(outside_fences(text, rewrite))
 
 
 def clickup_safe(text):
