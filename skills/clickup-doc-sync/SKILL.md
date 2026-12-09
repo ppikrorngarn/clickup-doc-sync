@@ -88,7 +88,9 @@ by reading it back.
    draft and flags pages **edited in ClickUp since the last push.py push**. People edit more than
    status cells (a heading, a table row). For a flagged page: `push.py pull --pages N`, merge the
    edit into the master, render again, then push with `--allow-edited`. A page never pushed by
-   push.py has no record, and push refuses it: compare its `date_updated` with your own push log
+   push.py has no record, and push refuses it. So does a page whose record predates content
+   digests (written by an older push.py): a timestamp alone cannot tell ClickUp's late stamp from
+   a teammate's edit. For either: compare its `date_updated` with your own push log
    (or, for a new Doc, confirm it still holds only the stub text), then push with `--allow-edited`.
    The record (`push-state.json`) keeps a digest of each page as read back, so a later
    `date_updated` with the same content is not an edit; commit it with the masters.
@@ -151,8 +153,14 @@ images again if the `![](...)` lines are gone.
   are short.
 - push.py waits and retries a 429 (using `Retry-After` and `X-RateLimit-Reset`), and a 502, 503 or
   504 on a `replace` (sending the same page again is harmless). After a 502, 503 or 504 on an
-  `append` it compares the page with how it looked just before that append: unchanged means the
-  chunk is sent again, the old page plus more means it landed, anything else stops the run. Any other error stops the run.
+  `append` it reads the page again and compares fingerprints (lower-case letters and digits of
+  any script, everything else dropped): equal to the page just before the append means it did not
+  land and the chunk is sent again; equal to exactly that page followed by the chunk means it
+  landed; anything else (half a chunk, or someone else's text) stops the run. A chunk with no
+  letters or digits cannot be recognised, so a 5xx on it stops the run. Any other error stops the run.
+- Known limit: ClickUp's API has no conditional write. push.py re-reads each page right before
+  writing it, but an edit made in ClickUp in the second between that read and the write is
+  overwritten (and becomes the new baseline). Ask editors to stay out of the Doc during a push.
 
 ## Connector fallback
 

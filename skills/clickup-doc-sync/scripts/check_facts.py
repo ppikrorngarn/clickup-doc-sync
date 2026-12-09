@@ -53,6 +53,9 @@ def main():
         t = common.at_ref(ref, p["source"])  # "" for a page added since ref
         cut = p.get("truncate_at")
         before[p["source"]] = t[: t.find(cut)] if cut and t.find(cut) > 0 else t
+    for p in cfg["pages"]:  # static pages: a fact deleted there counts too
+        if p.get("static"):
+            before[p["static"]] = common.at_ref(ref, p["static"])
     after = "\n".join(common.source_text(cfg, p) for p in pages)
     after += "\n" + "\n".join(open(p["static"], encoding="utf-8").read() for p in cfg["pages"] if p.get("static"))
     after_clean = after.replace("\\", "")

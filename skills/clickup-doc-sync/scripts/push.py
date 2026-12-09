@@ -33,7 +33,6 @@ import common  # noqa: E402
 
 STATE = CHUNKS = ENV_FILE = None  # set from the config in main()
 API = os.environ.get('CLICKUP_API_BASE', 'https://api.clickup.com/api/v3')  # the tests point this at a fake server
-EDIT_SLACK_MS = 10_000  # only for state written before digests: ClickUp stamps date_updated late
 
 
 def token():
@@ -205,13 +204,14 @@ def summary(rb):
 
 
 def edited_since_push(page, d, state):
-    """True: the page changed after our last push. False: it did not. None: no push recorded."""
+    """True: the page changed after our last push. False: it did not. None: no push recorded, or
+    one from before content digests (a timestamp alone cannot tell a late stamp from an edit)."""
     st = state.get(page['page_id'])
     if not st:
         return None  # never pushed by push.py: compare date_updated with your push log by hand
-    if st.get('digest'):  # same content as our last read-back = not edited, whatever date_updated says
-        return digest(d) != st['digest']
-    return d.get('date_updated', 0) > st.get('date_updated', 0) + EDIT_SLACK_MS  # state from before digests
+    if not st.get('digest'):
+        return None  # recorded before digests: check the page by hand once, the next push records one
+    return digest(d) != st['digest']  # same content as our last read-back = not edited
 
 
 def cmd_plan(cfg, args):
@@ -223,7 +223,7 @@ def cmd_plan(cfg, args):
         ed = edited_since_push(p, d, state)
         flag = {True: 'EDITED IN CLICKUP since last push.py push: merge first',
                 False: 'no ClickUp edits since last push',
-                None: 'no push.py push recorded: check date_updated against your push log'}[ed]
+                None: 'no push (or no content digest) recorded: check the page by hand'}[ed]
         print(f"\n== page {p['order']} {p['title']}  updated {ms_utc(d.get('date_updated'))}  [{flag}]")
         print(f'   read-back: {path}')
         rb, ok = rbcmp(p['draft'], path, p['page_id'], args.max_hunks)
@@ -296,7 +296,7 @@ def cmd_push(cfg, args):
             sys.exit(f'Pages {blocked} were edited in ClickUp after the last push. Run `plan`, merge the '
                      'edits into the local masters, then push again with --allow-edited.')
         if unknown:
-            sys.exit(f'Pages {unknown} have no push recorded in {STATE}. Check them in ClickUp (`plan` '
+            sys.exit(f'Pages {unknown} have no push (or no content digest) recorded in {STATE}. Check them in ClickUp (`plan` '
                      'shows date_updated) or restore the state file from git, then push with --allow-edited.')
     bad_readback, with_hunks = [], {}
     for p in pages:

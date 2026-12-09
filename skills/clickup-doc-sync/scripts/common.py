@@ -85,12 +85,13 @@ def at_ref(ref, path):
     """A file's text at a git ref, the path taken relative to the current folder (so a project in
     a subfolder of the repo works). "" when the file did not exist at that ref; any other git
     error stops the run, because an empty baseline would pass every loss check."""
-    r = subprocess.run(["git", "show", f"{ref}:./{path}"], capture_output=True, text=True)
-    if r.returncode == 0:
-        return r.stdout
-    if "does not exist in" in r.stderr or "exists on disk, but not in" in r.stderr:
-        return ""  # a doc added since ref
-    sys.exit(f"git show {ref}:./{path} failed: {r.stderr.strip()}")
+    spec = f"{ref}:./{path}"
+    if subprocess.run(["git", "cat-file", "-e", spec], capture_output=True).returncode != 0:
+        return ""  # not in that commit: a doc added since ref (the ref itself is checked first)
+    r = subprocess.run(["git", "show", spec], capture_output=True)
+    if r.returncode != 0:
+        sys.exit(f"git show {spec} failed: {r.stderr.decode('utf-8', 'replace').strip()}")
+    return r.stdout.decode("utf-8")
 
 
 def write_json_atomic(path, obj):

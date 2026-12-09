@@ -203,6 +203,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copytree(os.path.join(FIX, "project"), proj, ignore=shutil.ignore_patterns("out"))
     sh, store = os.path.join(proj, "START-HERE.md"), os.path.join(proj, "pages", "store.md")
     open(sh, "a").write("\nTotal 12 items.\n")
+    open(store, "a").write("\nShipped on 2026-12-02.\n")
     subprocess.run(["git", "init", "-q"], cwd=repo)
     subprocess.run(g + ["add", "-A"], cwd=repo); subprocess.run(g + ["commit", "-qm", "base"], cwd=repo)
     original = open(sh).read()
@@ -219,6 +220,12 @@ with tempfile.TemporaryDirectory() as tmp:
     code, out = py("check_preservation.py", "--ref", "HEAD", "--doc", "START-HERE.md", cwd=proj)
     check("--doc still searches every current page", "no longer cited" not in out, out)
 
+    open(sh, "w").write(original.replace("Total 12 items.\n", "Total items 1"))
+    open(store, "w").write("2 more lines.\n")
+    open(store, "w").write("Store page.\n")
+    open(sh, "w").write(original)
+    code, out = py("check_facts.py", "--ref", "HEAD", cwd=proj)
+    check("a fact deleted from a static page is caught", "pages/store.md:5 [date] 2026-12-02" in out, out)
     open(sh, "w").write(original.replace("Total 12 items.\n", "Total items 1"))
     open(store, "w").write("2 more lines.\n")
     code, out = py("check_facts.py", "--ref", "HEAD", cwd=proj)
@@ -331,7 +338,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return py("push.py", "push", "--id", i, "--go", *extra, cwd=tmp, env=ENV)
 
     code, out = push("t1")
-    check("push refuses pages with no push recorded", code != 0 and "no push recorded" in out, out)
+    check("push refuses pages with no push recorded", code != 0 and "no push (or no content digest) recorded" in out, out)
     code, out = push("t2", "--allow-edited")
     st = json.load(open(state_p))
     check("first push with --allow-edited sends both pages", code == 0 and fp(F.pages["pb"]["content"]) == fp(big), out)
@@ -350,6 +357,18 @@ with tempfile.TemporaryDirectory() as tmp:
     code, out = push("t4")
     check("edit within 10 s of the push is caught", code != 0 and "were edited" in out and "teammate" in F.pages["pa"]["content"], out)
     push("t5", "--allow-edited")
+
+    # a state entry from before digests (timestamp only) is unknown, even inside the old 10 s slack
+    st = json.load(open(state_p)); legacy = dict(st)
+    legacy["pa"] = {k: v for k, v in st["pa"].items() if k != "digest"}
+    json.dump(legacy, open(state_p, "w"))
+    F.pages["pa"]["content"] += "\nAn edit 5 s after the push."
+    F.pages["pa"]["date_updated"] = st["pa"]["date_updated"] + 5000
+    code, out = push("t5b", "--pages", "1")
+    check("state without a digest is refused, edit kept", code != 0 and "no content digest" in out
+          and "5 s after" in F.pages["pa"]["content"], out)
+    push("t5c", "--pages", "1", "--allow-edited")
+    check("the next push records a digest", bool(json.load(open(state_p))["pa"].get("digest")))
 
     F.log.clear()
     F.faults = [{"method": "PUT", "mode": "append", "code": 504, "commit": True}]
