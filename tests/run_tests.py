@@ -195,6 +195,53 @@ with tempfile.TemporaryDirectory() as tmp:
     check("missing truncate_at marker refuses to render", code != 0 and "not found" in out, out)
 
 
+# ---- third review round: git subfolder, cross-page corpus, separator, fenced links ----
+with tempfile.TemporaryDirectory() as tmp:
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    repo = os.path.join(tmp, "repo")
+    proj = os.path.join(repo, "docs", "project")
+    shutil.copytree(os.path.join(FIX, "project"), proj, ignore=shutil.ignore_patterns("out"))
+    sh, store = os.path.join(proj, "START-HERE.md"), os.path.join(proj, "pages", "store.md")
+    open(sh, "a").write("\nTotal 12 items.\n")
+    subprocess.run(["git", "init", "-q"], cwd=repo)
+    subprocess.run(g + ["add", "-A"], cwd=repo); subprocess.run(g + ["commit", "-qm", "base"], cwd=repo)
+    original = open(sh).read()
+    open(sh, "w").write("# Start here\n\nAlmost everything was deleted.\n")
+    code, out = py("check_preservation.py", "--ref", "HEAD", cwd=proj)
+    check("loss check works when the project is a subfolder of the repo", code == 1 and "no longer cited" in out, out)
+    code, out = py("check_facts.py", "--ref", "HEAD", cwd=proj)
+    check("check_facts reads the baseline from a subfolder", "] 12" in out, out)
+
+    open(sh, "w").write(original.replace("files/build-1/NOTES.md", "the notes"))
+    open(store, "a").write("\nMoved here: `files/build-1/NOTES.md`\n")
+    code, out = py("check_preservation.py", "--ref", "HEAD", cwd=proj)
+    check("a path moved to a static page is not lost", "no longer cited" not in out, out)
+    code, out = py("check_preservation.py", "--ref", "HEAD", "--doc", "START-HERE.md", cwd=proj)
+    check("--doc still searches every current page", "no longer cited" not in out, out)
+
+    open(sh, "w").write(original.replace("Total 12 items.\n", "Total items 1"))
+    open(store, "w").write("2 more lines.\n")
+    code, out = py("check_facts.py", "--ref", "HEAD", cwd=proj)
+    check("no token is made across the master and static page boundary", "] 12" in out, out)
+
+    open(sh, "w").write(original + "\n```markdown\nExample: [Methods](METHODS.md) and `files/build-1/NOTES.md`\n```\n")
+    open(store, "w").write("Store.\n")
+    py("render.py", cwd=proj)
+    d = open(os.path.join(proj, "out/drafts/01-1-start-here.md")).read()
+    check("links inside a fenced example stay as written",
+          "Example: [Methods](METHODS.md) and `files/build-1/NOTES.md`" in d, d[-400:])
+    check("links outside fences are still rewritten", "](https://storage.example.com/" in d, d[:600])
+
+    thai = os.path.join(tmp, "thai.md")
+    open(thai, "w", encoding="utf-8").write("# ไทย\n\n" + "".join(f"ย่อหน้า {i} " + "สวัสดีครับ " * 300 + "\n\n" for i in range(12)))
+    cdir = os.path.join(tmp, "tc")
+    rc = subprocess.run([sys.executable, "-I", os.path.join(S, "chunk.py"), thai, cdir], capture_output=True, text=True,
+                        env=dict(os.environ, PYTHONIOENCODING="ascii", LC_ALL="C", LANG="C", PYTHONUTF8="0"))
+    joined = "".join(open(os.path.join(cdir, f), encoding="utf-8").read() for f in common.part_files(cdir))
+    check("chunk.py keeps Thai text under a non-UTF-8 locale", rc.returncode == 0
+          and joined.rstrip("\n") == open(thai, encoding="utf-8").read().rstrip("\n"), rc.stderr[-400:])
+
+
 # ---- push against a fake ClickUp server ----
 class Fake:
     def __init__(self):
@@ -365,6 +412,32 @@ with tempfile.TemporaryDirectory() as tmp:
     code, out = push("t11", "--pages", "1")
     os.rename(os.path.join(tmp, "a.md.bak"), os.path.join(tmp, "a.md"))
     check("failed read-back comparison ends with exit 1", code == 1 and "READ-BACK COMPARISON FAILED" in out, out)
+
+    # Thai chunks: an append that landed before a 504 is recognised, not sent twice
+    thai_big = "# หน้า B\n\n" + "".join(f"ย่อหน้าที่ {i}: " + " ".join(f"คำ{j}" for j in range(120)) + "\n\n" for i in range(50))
+    open(os.path.join(tmp, "b.md"), "w", encoding="utf-8").write(thai_big)
+    push("t20", "--pages", "2", "--allow-edited")
+    F.faults = [{"method": "PUT", "mode": "append", "code": 504, "commit": True}]
+    code, out = push("t21", "--pages", "2")
+    check("Thai chunk that landed before a 504 is not sent twice", code == 0 and "not resending" in out
+          and F.pages["pb"]["content"].count("ย่อหน้าที่ 49:") == 1, out)
+    sym = "# B\n\n" + "".join(f"Paragraph {i} " + "text " * 200 + "\n\n" for i in range(20)) + "".join("🎉 — ✓\n\n" for _ in range(2500))
+    open(os.path.join(tmp, "b.md"), "w", encoding="utf-8").write(sym)
+    push("t22", "--pages", "2", "--allow-edited")
+    F.faults = [{"method": "PUT", "mode": "append", "code": 503}]
+    code, out = push("t23", "--pages", "2")
+    check("chunk of only symbols stops after a 503 instead of guessing", code == 1 and "no letters or digits" in out, out)
+    open(os.path.join(tmp, "b.md"), "w").write(big)
+    push("t24", "--pages", "2", "--allow-edited")
+
+    def mangle(pid, mode):
+        if pid == "pa":
+            F.pages["pa"]["content"] += "\nClickUp added this."
+            F.on_write = None
+    F.on_write = mangle
+    code, out = push("t25", "--pages", "1")
+    check("read-back differences are listed at the end, run still exits 0", code == 0
+          and "read-back differences (page: hunks) to check by hand: {1:" in out, out)
 
     st = json.load(open(state_p))
     F.pages["pa"]["content"] += "\nEdited, and ClickUp sent no date."

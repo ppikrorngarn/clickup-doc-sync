@@ -136,6 +136,20 @@ def collapse_links(text):
     return text
 
 
+def outside_fences(text, fn):
+    """Apply fn to the text outside ``` fenced blocks only; code examples stay as written."""
+    out, buf, fenced = [], [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith("```"):
+            out.append(buf if fenced else fn("\n".join(buf)).split("\n"))
+            buf, fenced = [], not fenced
+            out.append([line])
+            continue
+        buf.append(line)
+    out.append(buf if fenced else fn("\n".join(buf)).split("\n"))
+    return "\n".join(l for seg in out for l in seg)
+
+
 def conv(text, short_labels=True):
     text = re.sub(r'<a id="[^"]*"></a>', "", text)
     if short_labels:
@@ -156,7 +170,12 @@ def conv(text, short_labels=True):
         if not r:
             unresolved.append(target)
         return f"[{label}]({url(r)})" if r else label
-    text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, text)
+
+    def rewrite(t):
+        t = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, t)
+        if EV:
+            t = re.sub(r"(?<!\[)`([^`\n]+)`(?![\]\(])", code, t)
+        return t
 
     def code(m):
         t = m.group(1)
@@ -167,8 +186,8 @@ def conv(text, short_labels=True):
         r = resolve(t)
         lab = short(t) if short_labels else t
         return f"[`{lab}`]({url(r)})" if r else m.group(0)
+    text = outside_fences(text, rewrite)
     if EV:
-        text = re.sub(r"(?<!\[)`([^`\n]+)`(?![\]\(])", code, text)
         if EV.get("local_prefix_to"):
             text = text.replace(LOCAL, EV["local_prefix_to"])
     return clickup_safe(text)

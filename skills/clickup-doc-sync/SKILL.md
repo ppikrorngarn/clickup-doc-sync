@@ -101,7 +101,9 @@ by reading it back.
    the push in `push-state.json`. If the read-back comparison itself fails, the run ends with exit 1
    and names the pages to check by hand. Progress: `<chunks_dir>/PUSH-<id>-progress.log`. Every push needs
    its own Go; one push per Go, not one per edit.
-7. **Verify** the read-back for each page: headings identical and in order, last line present, no
+7. **Verify** the read-back for each page (the push ends with a "read-back differences" line naming
+   every page whose read-back differs from its draft; a difference does not fail the run, because
+   some pages always show known quirks): headings identical and in order, last line present, no
    URL missing or extra, diff hunks 0 or only the expected quirks
    ([references/clickup-markdown-quirks.md](references/clickup-markdown-quirks.md)). After a large
    push, have a second, read-only agent (or subagent) compare every page with its draft as a second check.

@@ -7,7 +7,7 @@ import common  # noqa: E402
 src, out = sys.argv[1], sys.argv[2]
 limit = int(sys.argv[3]) if len(sys.argv) > 3 else 24000
 blocks, cur, fence = [], [], False
-for line in open(src).read().split("\n"):
+for line in open(src, encoding="utf-8").read().split("\n"):
     if line.lstrip().startswith("```"): fence = not fence
     cur.append(line)
     if line.strip() == "" and not fence:
@@ -25,5 +25,5 @@ shutil.rmtree(os.path.join(out, "unsplit"), ignore_errors=True)
 w = max(2, len(str(len(parts))))
 for i, p in enumerate(parts, 1):
     name = f"part{i:0{w}d}.md"
-    open(os.path.join(out, name), "w").write(p)
+    open(os.path.join(out, name), "w", encoding="utf-8").write(p)
     print(name, len(p.encode()), "bytes", "(OVER LIMIT: one block)" if len(p.encode()) > limit else "")

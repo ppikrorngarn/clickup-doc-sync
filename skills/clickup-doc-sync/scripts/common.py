@@ -81,6 +81,18 @@ def resolve_ref(ref):
     return r.stdout.strip()
 
 
+def at_ref(ref, path):
+    """A file's text at a git ref, the path taken relative to the current folder (so a project in
+    a subfolder of the repo works). "" when the file did not exist at that ref; any other git
+    error stops the run, because an empty baseline would pass every loss check."""
+    r = subprocess.run(["git", "show", f"{ref}:./{path}"], capture_output=True, text=True)
+    if r.returncode == 0:
+        return r.stdout
+    if "does not exist in" in r.stderr or "exists on disk, but not in" in r.stderr:
+        return ""  # a doc added since ref
+    sys.exit(f"git show {ref}:./{path} failed: {r.stderr.strip()}")
+
+
 def write_json_atomic(path, obj):
     """Write JSON through a temp file and a rename, so a crash never leaves a half-written file."""
     d = os.path.dirname(path) or "."

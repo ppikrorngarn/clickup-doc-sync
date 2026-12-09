@@ -15,7 +15,6 @@ usage (from the project folder, a git repo):
 import json
 import os
 import re
-import subprocess
 import sys
 from collections import Counter
 
@@ -51,12 +50,11 @@ def main():
     pages = common.source_pages(cfg)
     before = {}
     for p in pages:
-        r = subprocess.run(["git", "show", f"{ref}:{p['source']}"], capture_output=True, text=True)
-        t = r.stdout if r.returncode == 0 else ""  # a page added since ref
+        t = common.at_ref(ref, p["source"])  # "" for a page added since ref
         cut = p.get("truncate_at")
         before[p["source"]] = t[: t.find(cut)] if cut and t.find(cut) > 0 else t
     after = "\n".join(common.source_text(cfg, p) for p in pages)
-    after += "\n".join(open(p["static"], encoding="utf-8").read() for p in cfg["pages"] if p.get("static"))
+    after += "\n" + "\n".join(open(p["static"], encoding="utf-8").read() for p in cfg["pages"] if p.get("static"))
     after_clean = after.replace("\\", "")
     present = {kind: {norm(m.group(0)) for m in re.finditer(rx, after_clean)} for kind, rx in pat.items()}
     missing = []

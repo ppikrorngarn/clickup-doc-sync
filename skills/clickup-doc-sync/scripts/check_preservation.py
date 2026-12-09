@@ -16,7 +16,6 @@ usage (from the project folder, a git repo):
 import json
 import os
 import re
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,8 +25,7 @@ STRIKE = re.compile(r"~~(.+?)~~", re.S)
 
 
 def at_ref(ref, f):
-    r = subprocess.run(["git", "show", f"{ref}:{f}"], capture_output=True, text=True)
-    return r.stdout if r.returncode == 0 else ""  # a doc added since ref (the ref itself is checked in main)
+    return common.at_ref(ref, f)  # "" for a doc added since ref; the ref itself is checked in main
 
 
 def norm(s):
@@ -63,7 +61,10 @@ def main():
 
     before = {f: at_ref(ref, f) for f in docs}
     after = {f: open(f, encoding="utf-8").read() for f in docs}
-    corpus = "\n".join(after.values())
+    # where a path or struck text may have moved to: every current page, static pages included,
+    # also when --doc limits which docs are checked
+    corpus = "\n".join([open(f, encoding="utf-8").read() for f in pages]
+                       + [open(p["static"], encoding="utf-8").read() for p in cfg["pages"] if p.get("static")])
     fails, report = [], {"ref": ref, "docs": {}}
 
     ev = re.compile(chk.get("path_pattern", r"files/[A-Za-z0-9_.*{}<>,/+=@%-]*[A-Za-z0-9_*}/>-]"))

@@ -74,8 +74,9 @@ def retry_wait(e, attempt):
 
 
 def fingerprint(text):
-    """Letters and digits only, lower case: survives the escaping and spacing ClickUp changes."""
-    return re.sub(r'[^a-z0-9]+', '', text.lower())
+    """Letters and digits of any script (Thai, Cyrillic, ...), lower case: survives the escaping and
+    spacing ClickUp changes. Marks such as Thai vowel signs are dropped on both sides alike."""
+    return ''.join(c for c in text.lower() if c.isalnum())
 
 
 def digest(d):
@@ -127,6 +128,12 @@ class Api:
         else's text) = stop and let a person look."""
         before = fingerprint(self.get(page_id).get('content', ''))
         expected = before + fingerprint(content)
+        if expected == before:  # nothing to recognise the chunk by (only symbols or emoji)
+            try:
+                return self.write(page_id, content, 'append', retry_5xx=False)
+            except ServerError as e:
+                raise RuntimeError(f'{e}; this chunk has no letters or digits to look for, so it is '
+                                   'unknown whether it landed: read the page before resending')
         for attempt in range(4):
             try:
                 return self.write(page_id, content, 'append', retry_5xx=False)
@@ -291,7 +298,7 @@ def cmd_push(cfg, args):
         if unknown:
             sys.exit(f'Pages {unknown} have no push recorded in {STATE}. Check them in ClickUp (`plan` '
                      'shows date_updated) or restore the state file from git, then push with --allow-edited.')
-    bad_readback = []
+    bad_readback, with_hunks = [], {}
     for p in pages:
         stem = os.path.splitext(os.path.basename(p['draft']))[0]
         out_dir = os.path.join(CHUNKS, f'{stem}-push-{args.id}')
@@ -334,9 +341,16 @@ def cmd_push(cfg, args):
             note(f"page {p['order']} sent, but the READ-BACK COMPARISON FAILED: " + ' | '.join(summary(rb)))
         else:
             note(f"page {p['order']} done; read-back: " + ' | '.join(summary(rb)))
+            m = re.search(r'^diff hunks (\d+)', rb, re.M)
+            if m and int(m.group(1)):
+                with_hunks[p['order']] = int(m.group(1))
     if bad_readback:
         note(f'all pages sent; read-back comparison failed for pages {bad_readback}: check them by hand')
         sys.exit(1)
+    if with_hunks:
+        # not a failure: some pages always differ by known ClickUp quirks. Check each against
+        # references/clickup-markdown-quirks.md before calling the push done.
+        note(f'read-back differences (page: hunks) to check by hand: {with_hunks}')
     note('all pages done')
 
 
