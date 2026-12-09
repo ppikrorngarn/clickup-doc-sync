@@ -239,6 +239,16 @@ with tempfile.TemporaryDirectory() as tmp:
           "Example: [Methods](METHODS.md) and `files/build-1/NOTES.md`" in d, d[-400:])
     check("links outside fences are still rewritten", "](https://storage.example.com/" in d, d[:600])
 
+    # a page listed at the ref but unreadable (damaged repo) must stop the check, not pass it
+    oid = subprocess.run(["git", "rev-parse", "HEAD:./START-HERE.md"], cwd=proj, capture_output=True, text=True).stdout.strip()
+    blob = os.path.join(repo, ".git", "objects", oid[:2], oid[2:])
+    saved = open(blob, "rb").read(); os.chmod(blob, 0o644); os.remove(blob)
+    code, out = py("check_preservation.py", "--ref", "HEAD", cwd=proj)
+    check("a damaged baseline stops check_preservation", code != 0 and "failed" in out, out)
+    code, out = py("check_facts.py", "--ref", "HEAD", cwd=proj)
+    check("a damaged baseline stops check_facts", code != 0 and "failed" in out, out)
+    open(blob, "wb").write(saved)
+
     thai = os.path.join(tmp, "thai.md")
     open(thai, "w", encoding="utf-8").write("# ไทย\n\n" + "".join(f"ย่อหน้า {i} " + "สวัสดีครับ " * 300 + "\n\n" for i in range(12)))
     cdir = os.path.join(tmp, "tc")

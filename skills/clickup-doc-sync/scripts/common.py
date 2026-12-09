@@ -86,9 +86,13 @@ def at_ref(ref, path):
     a subfolder of the repo works). "" when the file did not exist at that ref; any other git
     error stops the run, because an empty baseline would pass every loss check."""
     spec = f"{ref}:./{path}"
-    if subprocess.run(["git", "cat-file", "-e", spec], capture_output=True).returncode != 0:
+    # is the path in that commit's tree? (relative to the current folder; no message parsing)
+    ls = subprocess.run(["git", "ls-tree", ref, "--", path], capture_output=True)
+    if ls.returncode != 0:
+        sys.exit(f"git ls-tree {ref} {path} failed: {ls.stderr.decode('utf-8', 'replace').strip()}")
+    if not ls.stdout.strip():
         return ""  # not in that commit: a doc added since ref (the ref itself is checked first)
-    r = subprocess.run(["git", "show", spec], capture_output=True)
+    r = subprocess.run(["git", "show", spec], capture_output=True)  # listed but unreadable = corrupt: stop
     if r.returncode != 0:
         sys.exit(f"git show {spec} failed: {r.stderr.decode('utf-8', 'replace').strip()}")
     return r.stdout.decode("utf-8")
